@@ -48,6 +48,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, onResetPasske
           email: email.trim(),
           password,
           options: {
+            emailRedirectTo: window.location.origin + window.location.pathname,
             data: {
               display_name: displayName,
               full_name: displayName,
