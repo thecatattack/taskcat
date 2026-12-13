@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { Ban, Moon, Shield, Sun, Wrench } from 'lucide-react';
+import { Ban, Moon, Shield, Sun } from 'lucide-react';
 import { AdminConsole } from './components/AdminConsole';
 import { AuthScreen } from './components/AuthScreen';
 import { AvatarCircle } from './components/AvatarChip';
@@ -8,7 +8,6 @@ import { HomeSeasons } from './components/HomeSeasons';
 import { PasskeyGate } from './components/PasskeyGate';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import { SeasonWorkspace, type SeasonTabId } from './components/SeasonWorkspace';
-import { SetupAndExportPage } from './components/SetupAndExportPage';
 import { getSupabaseClient } from './lib/supabase';
 import type { ColorMode, Profile, Season, ThemePreset } from './types/taskcat';
 
@@ -17,14 +16,12 @@ type RouteState =
   | { view: 'auth' }
   | { view: 'home' }
   | { view: 'season'; seasonId: string; tab: SeasonTabId }
-  | { view: 'admin' }
-  | { view: 'setup' };
+  | { view: 'admin' };
 
 function parseHashRoute(passkeyVerified: boolean, hasSession: boolean): RouteState {
   const raw = window.location.hash.replace(/^#/, '') || '/';
   const parts = raw.split('/').filter(Boolean);
 
-  if (parts[0] === 'setup') return { view: 'setup' };
   if (!passkeyVerified) return { view: 'passkey' };
   if (!hasSession) return { view: 'auth' };
   if (parts[0] === 'admin') return { view: 'admin' };
@@ -45,7 +42,6 @@ function navigateHash(path: string) {
 }
 
 export default function App() {
-  const [configVersion, setConfigVersion] = useState(0);
   const [passkeyVerified, setPasskeyVerified] = useState(
     () => localStorage.getItem('taskcat_team_passkey_ok') === 'true',
   );
@@ -152,7 +148,7 @@ export default function App() {
     return () => {
       sub.subscription.unsubscribe();
     };
-  }, [configVersion, loadDirectoryAndSeasons]);
+  }, [loadDirectoryAndSeasons]);
 
   const route = parseHashRoute(passkeyVerified, Boolean(session));
   void hashTick;
@@ -237,15 +233,9 @@ export default function App() {
               </a>
             </>
           )}
-          <a
-            href="#/setup"
-            className="hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0"
-          >
-            GitHub Setup
-          </a>
         </nav>
 
-        {/* Zone 3: Right Controls (Light/Dark + Profile or Setup) */}
+        {/* Zone 3: Right Controls (Light/Dark + Profile) */}
         <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
@@ -259,7 +249,7 @@ export default function App() {
             {colorMode === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
 
-          {currentUser ? (
+          {currentUser && (
             <button
               type="button"
               onClick={() => setShowProfileModal(true)}
@@ -278,15 +268,6 @@ export default function App() {
                 {currentUser.display_name}
               </span>
             </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => navigateHash('/setup')}
-              className="btn-alive px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Wrench className="w-3.5 h-3.5" />
-              Setup
-            </button>
           )}
         </div>
       </header>
@@ -297,15 +278,6 @@ export default function App() {
           <div className="flex items-center justify-center py-24 text-xs text-[var(--text-muted)]">
             Connecting to TaskCat...
           </div>
-        ) : route.view === 'setup' ? (
-          <SetupAndExportPage
-            onConfigUpdated={() => setConfigVersion((v) => v + 1)}
-            onBack={() =>
-              navigateHash(
-                !passkeyVerified ? '/passkey' : !session ? '/auth' : '/home',
-              )
-            }
-          />
         ) : currentUser?.is_banned ? (
           <div className="max-w-md mx-auto px-4 py-16">
             <div className="surface-card rounded-2xl p-8 text-center space-y-4">
@@ -332,7 +304,6 @@ export default function App() {
               setPasskeyVerified(true);
               navigateHash(session ? '/home' : '/auth');
             }}
-            onOpenSetup={() => navigateHash('/setup')}
           />
         ) : route.view === 'auth' ? (
           <AuthScreen
@@ -384,9 +355,6 @@ export default function App() {
             <a href="#/admin" className="text-xs font-semibold py-1 inline-flex items-center gap-1">
               <Shield className="w-3.5 h-3.5 text-red-500" />
               Admin
-            </a>
-            <a href="#/setup" className="text-xs font-semibold py-1">
-              Setup
             </a>
           </div>
         )}

@@ -101,9 +101,8 @@
     <script type="module">
       import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-      // Embedded config (replaced automatically when exported from TaskCat Setup, or editable in #/setup)
-      const EMBEDDED_URL = '__TASKCAT_SUPABASE_URL__';
-      const EMBEDDED_ANON = '__TASKCAT_SUPABASE_ANON_KEY__';
+      const EMBEDDED_URL = 'https://wesjylyxjfimpsmcakbx.supabase.co';
+      const EMBEDDED_ANON = 'sb_publishable_MdTm8SMEBZ6Z6Zjphfegjg_OgoTo9k2';
 
       const esc = (v) =>
         String(v ?? '')
@@ -212,7 +211,6 @@
 
       function parseRoute() {
         const parts = (window.location.hash.replace(/^#/, '') || '/').split('/').filter(Boolean);
-        if (parts[0] === 'setup') return { view: 'setup' };
         if (!state.passkeyOk) return { view: 'passkey' };
         if (!state.session) return { view: 'auth' };
         if (parts[0] === 'admin') return { view: 'admin' };
@@ -303,7 +301,6 @@
             </a>
             <nav class="hidden md:flex items-center gap-6 text-sm font-medium text-[var(--text-secondary)]">
               ${state.passkeyOk && state.session ? '<a href="#/home" class="hover:text-[var(--text-primary)]">Seasons</a><a href="#/admin" class="hover:text-[var(--text-primary)]">Admin Console</a>' : ''}
-              <a href="#/setup" class="hover:text-[var(--text-primary)]">Setup</a>
             </nav>
             <div class="flex items-center gap-2.5">
               <button id="btn-mode" class="btn-alive px-3 py-1.5 rounded-xl surface-elevated text-xs font-semibold">
@@ -316,30 +313,7 @@
 
         let bodyHtml = '';
 
-        if (route.view === 'setup') {
-          bodyHtml = `
-            <div class="max-w-xl mx-auto px-4 py-10">
-              <div class="surface-card rounded-2xl p-6 space-y-4 pop-in">
-                <h1 class="text-xl font-bold">Connect Supabase</h1>
-                <p class="text-xs text-[var(--text-secondary)]">Paste your Supabase Project URL and Anon Public Key. Make sure you ran <code>supabase_setup.sql</code> in your SQL Editor.</p>
-                <form id="form-setup" class="space-y-3">
-                  <div>
-                    <label class="block text-xs font-semibold mb-1">Supabase URL</label>
-                    <input id="inp-sb-url" type="url" required value="${esc(state.supabaseUrl)}" placeholder="https://xyz.supabase.co" class="w-full px-3 py-2 rounded-xl surface-elevated text-xs font-mono-tab" />
-                  </div>
-                  <div>
-                    <label class="block text-xs font-semibold mb-1">Supabase Anon Public Key</label>
-                    <input id="inp-sb-key" type="text" required value="${esc(state.supabaseKey)}" placeholder="eyJ..." class="w-full px-3 py-2 rounded-xl surface-elevated text-xs font-mono-tab" />
-                  </div>
-                  <div class="flex justify-end gap-2">
-                    <a href="#/passkey" class="btn-alive px-4 py-2 rounded-xl surface-elevated text-xs font-semibold">Back</a>
-                    <button type="submit" class="btn-alive px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold">Save & Connect</button>
-                  </div>
-                </form>
-              </div>
-            </div>
-          `;
-        } else if (state.profile?.is_banned) {
+        if (state.profile?.is_banned) {
           bodyHtml = `
             <div class="max-w-md mx-auto px-4 py-16">
               <div class="surface-card rounded-2xl p-8 text-center space-y-4">
@@ -355,7 +329,7 @@
               <div class="surface-card rounded-2xl p-8 space-y-4 pop-in">
                 <h1 class="text-xl font-bold">FRC #451 Team Gate</h1>
                 <p class="text-xs text-[var(--text-secondary)]">Enter the team passkey (verified securely via Supabase RPC). Remembered on this browser after entry.</p>
-                ${!state.client ? '<div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">No Supabase project connected yet. <a href="#/setup" class="underline font-semibold">Open Setup</a></div>' : ''}
+                ${!state.client ? '<div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">Supabase URL and Anon Key are not configured in this file yet.</div>' : ''}
                 <form id="form-passkey" class="space-y-3">
                   <input id="inp-passkey" type="password" required placeholder="Team passkey" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-sm" />
                   <div id="err-passkey" class="text-xs text-red-500 hidden"></div>
@@ -664,17 +638,6 @@
         document.getElementById('btn-signout-ban')?.addEventListener('click', async () => {
           await state.client?.auth.signOut();
           window.location.hash = '#/auth';
-        });
-
-        document.getElementById('form-setup')?.addEventListener('submit', (e) => {
-          e.preventDefault();
-          state.supabaseUrl = document.getElementById('inp-sb-url').value.trim().replace(/\/+$/, '');
-          state.supabaseKey = document.getElementById('inp-sb-key').value.trim();
-          localStorage.setItem('taskcat_supabase_url', state.supabaseUrl);
-          localStorage.setItem('taskcat_supabase_anon_key', state.supabaseKey);
-          initSupabase();
-          window.location.hash = '#/passkey';
-          render();
         });
 
         document.getElementById('form-passkey')?.addEventListener('submit', async (e) => {

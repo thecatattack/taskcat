@@ -1,13 +1,12 @@
 import React, { useState } from 'react';
-import { ArrowRight, KeyRound, Settings2, ShieldCheck } from 'lucide-react';
+import { ArrowRight, KeyRound, ShieldCheck } from 'lucide-react';
 import { getSupabaseClient } from '../lib/supabase';
 
 interface PasskeyGateProps {
   onVerified: () => void;
-  onOpenSetup: () => void;
 }
 
-export const PasskeyGate: React.FC<PasskeyGateProps> = ({ onVerified, onOpenSetup }) => {
+export const PasskeyGate: React.FC<PasskeyGateProps> = ({ onVerified }) => {
   const [passkey, setPasskey] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -19,7 +18,7 @@ export const PasskeyGate: React.FC<PasskeyGateProps> = ({ onVerified, onOpenSetu
     setError('');
 
     if (!supabase) {
-      setError('Connect your Supabase project first using the Setup button below.');
+      setError('Supabase is not connected yet. Add your Supabase URL and Anon Key to connect.');
       return;
     }
 
@@ -69,20 +68,12 @@ export const PasskeyGate: React.FC<PasskeyGateProps> = ({ onVerified, onOpenSetu
         </p>
 
         {!supabase && (
-          <div className="mb-5 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 dark:text-amber-300 text-amber-800 space-y-2">
-            <p className="font-semibold">Supabase Not Connected Yet</p>
+          <div className="mb-5 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-300 space-y-1">
+            <p className="font-semibold">Waiting for Supabase Connection</p>
             <p className="opacity-90">
-              Paste your Supabase Project URL and Anon Key to verify passkeys live against your
+              Share your Supabase Project URL and Anon Public Key in chat to connect your team
               database.
             </p>
-            <button
-              type="button"
-              onClick={onOpenSetup}
-              className="btn-alive inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 text-black font-semibold text-xs"
-            >
-              <Settings2 className="w-3.5 h-3.5" />
-              Open Supabase & GitHub Pages Setup
-            </button>
           </div>
         )}
 
@@ -120,17 +111,6 @@ export const PasskeyGate: React.FC<PasskeyGateProps> = ({ onVerified, onOpenSetu
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>
-
-        <div className="mt-6 pt-5 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs text-[var(--text-muted)]">
-          <span>Need to connect Supabase or export files?</span>
-          <button
-            type="button"
-            onClick={onOpenSetup}
-            className="text-red-500 hover:text-red-400 font-medium underline underline-offset-4"
-          >
-            Setup Guide
-          </button>
-        </div>
       </div>
     </div>
   );

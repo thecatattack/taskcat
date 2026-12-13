@@ -8,6 +8,9 @@ export interface SupabaseConfig {
   anonKey: string;
 }
 
+const DEFAULT_SUPABASE_URL = 'https://wesjylyxjfimpsmcakbx.supabase.co';
+const DEFAULT_SUPABASE_KEY = 'sb_publishable_MdTm8SMEBZ6Z6Zjphfegjg_OgoTo9k2';
+
 export function getSavedSupabaseConfig(): SupabaseConfig {
   const envUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
   const envAnon = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
@@ -15,8 +18,8 @@ export function getSavedSupabaseConfig(): SupabaseConfig {
   const storedAnon = localStorage.getItem(STORAGE_ANON_KEY)?.trim() || '';
 
   return {
-    url: storedUrl || envUrl,
-    anonKey: storedAnon || envAnon,
+    url: storedUrl || envUrl || DEFAULT_SUPABASE_URL,
+    anonKey: storedAnon || envAnon || DEFAULT_SUPABASE_KEY,
   };
 }
 
