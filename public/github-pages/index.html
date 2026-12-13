@@ -1,0 +1,938 @@
+<!doctype html>
+<html lang="en" class="dark" data-theme="carbon-diamond">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TaskCat — FRC #451 Cat Attack</title>
+    <meta
+      name="description"
+      content="Real-time robotics project management, hierarchical WBS task tracker, Chart.js analytics, and interactive Gantt planner for FRC Team #451 Cat Attack."
+    />
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        darkMode: 'class',
+      };
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg-canvas: #f6f7f9;
+        --bg-surface: #ffffff;
+        --bg-elevated: #f0f2f5;
+        --border-hairline: #dfe3ea;
+        --text-primary: #0f172a;
+        --text-secondary: #475569;
+        --text-muted: #64748b;
+        --accent-primary: #dc2626;
+        --pattern-color: rgba(220, 38, 38, 0.045);
+      }
+      html.dark {
+        --bg-canvas: #0b0b0d;
+        --bg-surface: #141418;
+        --bg-elevated: #1c1c22;
+        --border-hairline: #27272f;
+        --text-primary: #f4f4f6;
+        --text-secondary: #b4b4c0;
+        --text-muted: #828292;
+        --accent-primary: #dc2626;
+        --pattern-color: rgba(220, 38, 38, 0.08);
+      }
+      html.dark[data-theme="high-contrast-matte"] {
+        --bg-canvas: #060607;
+        --bg-surface: #101013;
+        --bg-elevated: #18181d;
+        --border-hairline: #2a2a32;
+      }
+      html.dark[data-theme="slate-circuit"] {
+        --bg-canvas: #0b1120;
+        --bg-surface: #111827;
+        --bg-elevated: #1e293b;
+        --border-hairline: #263349;
+        --text-primary: #f8fafc;
+        --text-secondary: #cbd5e1;
+        --text-muted: #94a3b8;
+        --accent-primary: #f43f5e;
+        --pattern-color: rgba(244, 63, 94, 0.08);
+      }
+      body {
+        font-family: "DM Sans", system-ui, sans-serif;
+        background: var(--bg-canvas);
+        color: var(--text-primary);
+        margin: 0;
+        min-height: 100vh;
+      }
+      h1, h2, h3, h4, .font-display { font-family: "Plus Jakarta Sans", system-ui, sans-serif; }
+      .font-mono-tab { font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; }
+      .bg-pattern-carbon-diamond {
+        background-image:
+          linear-gradient(45deg, var(--pattern-color) 1px, transparent 1px),
+          linear-gradient(-45deg, var(--pattern-color) 1px, transparent 1px);
+        background-size: 36px 36px;
+      }
+      .bg-pattern-slate-circuit {
+        background-image:
+          radial-gradient(var(--pattern-color) 1.25px, transparent 1.25px),
+          linear-gradient(to right, rgba(148,163,184,0.035) 1px, transparent 1px),
+          linear-gradient(to bottom, rgba(148,163,184,0.035) 1px, transparent 1px);
+        background-size: 32px 32px;
+      }
+      .surface-card { background: var(--bg-surface); border: 1px solid var(--border-hairline); }
+      .surface-elevated { background: var(--bg-elevated); border: 1px solid var(--border-hairline); }
+      .btn-alive { transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), opacity 150ms ease; }
+      .btn-alive:hover:not(:disabled) { transform: translateY(-1px); }
+      .btn-alive:active:not(:disabled) { transform: scale(0.97); }
+      @keyframes popIn {
+        from { opacity: 0; transform: translateY(8px) scale(0.97); }
+        to { opacity: 1; transform: translateY(0) scale(1); }
+      }
+      .pop-in { animation: popIn 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <script type="module">
+      import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+      // Embedded config (replaced automatically when exported from TaskCat Setup, or editable in #/setup)
+      const EMBEDDED_URL = '__TASKCAT_SUPABASE_URL__';
+      const EMBEDDED_ANON = '__TASKCAT_SUPABASE_ANON_KEY__';
+
+      const esc = (v) =>
+        String(v ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+
+      const state = {
+        supabaseUrl: localStorage.getItem('taskcat_supabase_url') || (EMBEDDED_URL.startsWith('http') ? EMBEDDED_URL : ''),
+        supabaseKey: localStorage.getItem('taskcat_supabase_anon_key') || (EMBEDDED_ANON.length > 20 ? EMBEDDED_ANON : ''),
+        client: null,
+        passkeyOk: localStorage.getItem('taskcat_team_passkey_ok') === 'true',
+        session: null,
+        profile: null,
+        profiles: [],
+        seasons: [],
+        activeSeason: null,
+        groups: [],
+        tasks: [],
+        weeks: [],
+        logs: [],
+        collapsedIds: new Set(),
+        showDeps: true,
+        themePreset: localStorage.getItem('taskcat_theme_preset') || 'carbon-diamond',
+        colorMode: localStorage.getItem('taskcat_color_mode') || 'dark',
+        adminKey: null,
+        adminAccounts: [],
+        adminLogs: [],
+        charts: [],
+        modalHtml: '',
+        chatSub: null,
+        seasonSub: null,
+      };
+
+      function applyTheme() {
+        const root = document.documentElement;
+        root.classList.toggle('dark', state.colorMode === 'dark');
+        root.setAttribute('data-theme', state.themePreset);
+        localStorage.setItem('taskcat_theme_preset', state.themePreset);
+        localStorage.setItem('taskcat_color_mode', state.colorMode);
+      }
+
+      function initSupabase() {
+        if (state.supabaseUrl.startsWith('https://') && state.supabaseKey.length > 20) {
+          state.client = createClient(state.supabaseUrl, state.supabaseKey, {
+            auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+          });
+        } else {
+          state.client = null;
+        }
+      }
+
+      function initials(name) {
+        const p = String(name || 'TM').trim().split(/\s+/).filter(Boolean);
+        if (p.length <= 1) return (p[0] || 'TM').slice(0, 2).toUpperCase();
+        return (p[0][0] + p[p.length - 1][0]).toUpperCase();
+      }
+
+      function avatarColor(seed) {
+        const palette = ['#DC2626', '#B91C1C', '#D97706', '#059669', '#2563EB', '#7C3AED', '#DB2777'];
+        let h = 0;
+        for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
+        return palette[h % palette.length];
+      }
+
+      function avatarHtml(p, size = 'sm') {
+        const sz = size === 'lg' ? 'w-12 h-12 text-base' : size === 'md' ? 'w-8 h-8 text-xs' : 'w-6 h-6 text-[10px]';
+        const prof = !p.is_manual ? state.profiles.find((x) => x.id === p.id) : null;
+        const name = prof?.display_name || p.name;
+        const url = prof?.avatar_url || p.avatar_url;
+        if (url && url.startsWith('http')) {
+          return `<img src="${esc(url)}" alt="${esc(name)}" referrerpolicy="no-referrer" class="${sz} rounded-full object-cover border border-white/20" />`;
+        }
+        return `<span style="background:${avatarColor(p.id || name)}" class="${sz} rounded-full inline-flex items-center justify-center font-semibold text-white border border-white/20">${esc(initials(name))}</span>`;
+      }
+
+      function computeWbs() {
+        const sortedGroups = [...state.groups].sort((a, b) => a.sort_order - b.sort_order);
+        const byGroup = new Map();
+        sortedGroups.forEach((g, gIdx) => {
+          const gTasks = state.tasks.filter((t) => t.group_id === g.id);
+          const ids = new Set(gTasks.map((t) => t.id));
+          const children = new Map();
+          for (const t of gTasks) {
+            const k = t.parent_task_id && ids.has(t.parent_task_id) ? t.parent_task_id : '__root__';
+            if (!children.has(k)) children.set(k, []);
+            children.get(k).push(t);
+          }
+          for (const arr of children.values()) arr.sort((a, b) => a.sort_order - b.sort_order);
+          const flat = [];
+          const walk = (pid, prefix, depth) => {
+            (children.get(pid) || []).forEach((t, idx) => {
+              const wbs = `${prefix}.${idx + 1}`;
+              const kids = children.get(t.id) || [];
+              flat.push({ ...t, computed_wbs: wbs, depth, has_children: kids.length > 0 });
+              if (kids.length) walk(t.id, wbs, depth + 1);
+            });
+          };
+          walk('__root__', String(gIdx + 1), 0);
+          byGroup.set(g.id, flat);
+        });
+        return { sortedGroups, byGroup };
+      }
+
+      function parseRoute() {
+        const parts = (window.location.hash.replace(/^#/, '') || '/').split('/').filter(Boolean);
+        if (parts[0] === 'setup') return { view: 'setup' };
+        if (!state.passkeyOk) return { view: 'passkey' };
+        if (!state.session) return { view: 'auth' };
+        if (parts[0] === 'admin') return { view: 'admin' };
+        if (parts[0] === 'season' && parts[1]) {
+          const tab = ['overview', 'tasks', 'gantt', 'activity'].includes(parts[2]) ? parts[2] : 'overview';
+          return { view: 'season', seasonId: parts[1], tab };
+        }
+        return { view: 'home' };
+      }
+
+      async function loadCore() {
+        if (!state.client || !state.session?.user) return;
+        const [me, profs, seas] = await Promise.all([
+          state.client.from('profiles').select('*').eq('id', state.session.user.id).single(),
+          state.client.from('profiles').select('*').order('display_name'),
+          state.client.from('seasons').select('*').order('created_at', { ascending: false }),
+        ]);
+        if (me.data) {
+          state.profile = me.data;
+          state.themePreset = me.data.theme_preset || state.themePreset;
+          state.colorMode = me.data.color_mode || state.colorMode;
+          applyTheme();
+        }
+        if (profs.data) state.profiles = profs.data;
+        if (seas.data) state.seasons = seas.data;
+      }
+
+      async function loadSeason(seasonId) {
+        if (!state.client) return;
+        const [s, g, t, w, l] = await Promise.all([
+          state.client.from('seasons').select('*').eq('id', seasonId).single(),
+          state.client.from('task_groups').select('*').eq('season_id', seasonId).order('sort_order'),
+          state.client.from('tasks').select('*').eq('season_id', seasonId).order('sort_order'),
+          state.client.from('gantt_weeks').select('*').eq('season_id', seasonId).order('sort_order'),
+          state.client.from('activity_logs').select('*').eq('season_id', seasonId).order('created_at', { ascending: false }).limit(200),
+        ]);
+        state.activeSeason = s.data || null;
+        state.groups = g.data || [];
+        state.tasks = t.data || [];
+        state.weeks = w.data || [];
+        state.logs = l.data || [];
+
+        if (state.seasonSub) state.client.removeChannel(state.seasonSub);
+        state.seasonSub = state.client
+          .channel(`gh-season-${seasonId}`)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks', filter: `season_id=eq.${seasonId}` }, () => loadSeason(seasonId).then(render))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'task_groups', filter: `season_id=eq.${seasonId}` }, () => loadSeason(seasonId).then(render))
+          .subscribe();
+      }
+
+      function defaultWeeks(seasonId) {
+        const now = new Date();
+        const jan4 = new Date(now.getFullYear(), 0, 4);
+        const start = new Date(jan4.getFullYear(), jan4.getMonth(), jan4.getDate() - jan4.getDay());
+        const labels = [
+          'Build Week 1','Build Week 2','Build Week 3','Build Week 4','Build Week 5','Build Week 6','Build Week 7',
+          'Comp Week 0','Comp Week 1','Comp Week 2','Comp Week 3','Comp Week 4','Comp Week 5','Comp Week 6','Comp Week 7'
+        ];
+        return labels.map((label, i) => {
+          const s = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i * 7);
+          const e = new Date(s.getFullYear(), s.getMonth(), s.getDate() + 6);
+          const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          return { season_id: seasonId, label, start_date: fmt(s), end_date: fmt(e), sort_order: i };
+        });
+      }
+
+      function destroyCharts() {
+        state.charts.forEach((c) => c.destroy());
+        state.charts = [];
+      }
+
+      function render() {
+        destroyCharts();
+        applyTheme();
+        const route = parseRoute();
+        const bgClass =
+          state.themePreset === 'carbon-diamond'
+            ? 'bg-pattern-carbon-diamond'
+            : state.themePreset === 'slate-circuit'
+            ? 'bg-pattern-slate-circuit'
+            : '';
+
+        const headerHtml = `
+          <header class="sticky top-0 z-40 h-16 px-4 sm:px-6 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/90 backdrop-blur flex items-center justify-between gap-6">
+            <a href="#/home" class="font-display text-lg font-extrabold tracking-tight flex items-center gap-2 whitespace-nowrap">
+              <span class="w-3 h-3 rotate-45 bg-red-600 inline-block"></span>
+              <span>TaskCat</span>
+            </a>
+            <nav class="hidden md:flex items-center gap-6 text-sm font-medium text-[var(--text-secondary)]">
+              ${state.passkeyOk && state.session ? '<a href="#/home" class="hover:text-[var(--text-primary)]">Seasons</a><a href="#/admin" class="hover:text-[var(--text-primary)]">Admin Console</a>' : ''}
+              <a href="#/setup" class="hover:text-[var(--text-primary)]">Setup</a>
+            </nav>
+            <div class="flex items-center gap-2.5">
+              <button id="btn-mode" class="btn-alive px-3 py-1.5 rounded-xl surface-elevated text-xs font-semibold">
+                ${state.colorMode === 'dark' ? 'Light Mode' : 'Dark Mode'}
+              </button>
+              ${state.profile ? `<button id="btn-profile" class="btn-alive flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-full surface-elevated text-xs font-semibold">${avatarHtml({ id: state.profile.id, name: state.profile.display_name, avatar_url: state.profile.avatar_url, is_manual: false }, 'sm')}<span>${esc(state.profile.display_name)}</span></button>` : ''}
+            </div>
+          </header>
+        `;
+
+        let bodyHtml = '';
+
+        if (route.view === 'setup') {
+          bodyHtml = `
+            <div class="max-w-xl mx-auto px-4 py-10">
+              <div class="surface-card rounded-2xl p-6 space-y-4 pop-in">
+                <h1 class="text-xl font-bold">Connect Supabase</h1>
+                <p class="text-xs text-[var(--text-secondary)]">Paste your Supabase Project URL and Anon Public Key. Make sure you ran <code>supabase_setup.sql</code> in your SQL Editor.</p>
+                <form id="form-setup" class="space-y-3">
+                  <div>
+                    <label class="block text-xs font-semibold mb-1">Supabase URL</label>
+                    <input id="inp-sb-url" type="url" required value="${esc(state.supabaseUrl)}" placeholder="https://xyz.supabase.co" class="w-full px-3 py-2 rounded-xl surface-elevated text-xs font-mono-tab" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold mb-1">Supabase Anon Public Key</label>
+                    <input id="inp-sb-key" type="text" required value="${esc(state.supabaseKey)}" placeholder="eyJ..." class="w-full px-3 py-2 rounded-xl surface-elevated text-xs font-mono-tab" />
+                  </div>
+                  <div class="flex justify-end gap-2">
+                    <a href="#/passkey" class="btn-alive px-4 py-2 rounded-xl surface-elevated text-xs font-semibold">Back</a>
+                    <button type="submit" class="btn-alive px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold">Save & Connect</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          `;
+        } else if (state.profile?.is_banned) {
+          bodyHtml = `
+            <div class="max-w-md mx-auto px-4 py-16">
+              <div class="surface-card rounded-2xl p-8 text-center space-y-4">
+                <h1 class="text-lg font-bold text-red-500">Account Suspended</h1>
+                <p class="text-xs text-[var(--text-secondary)]">Your account has been banned by a Team #451 Admin.</p>
+                <button id="btn-signout-ban" class="btn-alive px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold">Sign Out</button>
+              </div>
+            </div>
+          `;
+        } else if (route.view === 'passkey') {
+          bodyHtml = `
+            <div class="max-w-md mx-auto px-4 py-14">
+              <div class="surface-card rounded-2xl p-8 space-y-4 pop-in">
+                <h1 class="text-xl font-bold">FRC #451 Team Gate</h1>
+                <p class="text-xs text-[var(--text-secondary)]">Enter the team passkey (verified securely via Supabase RPC). Remembered on this browser after entry.</p>
+                ${!state.client ? '<div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">No Supabase project connected yet. <a href="#/setup" class="underline font-semibold">Open Setup</a></div>' : ''}
+                <form id="form-passkey" class="space-y-3">
+                  <input id="inp-passkey" type="password" required placeholder="Team passkey" class="w-full px-3.5 py-2.5 rounded-xl surface-elevated text-sm" />
+                  <div id="err-passkey" class="text-xs text-red-500 hidden"></div>
+                  <button type="submit" class="btn-alive w-full py-2.5 rounded-xl bg-red-600 text-white text-sm font-semibold">Unlock TaskCat</button>
+                </form>
+              </div>
+            </div>
+          `;
+        } else if (route.view === 'auth') {
+          bodyHtml = `
+            <div class="max-w-md mx-auto px-4 py-12">
+              <div class="surface-card rounded-2xl p-8 space-y-4 pop-in">
+                <h1 class="text-xl font-bold">Cat Attack Account</h1>
+                <div class="grid grid-cols-2 gap-3">
+                  <button id="btn-discord" class="btn-alive py-2.5 rounded-xl bg-[#5865F2] text-white text-xs font-semibold">Discord Login</button>
+                  <button id="btn-github" class="btn-alive py-2.5 rounded-xl bg-[#24292F] text-white text-xs font-semibold border border-white/10">GitHub Login</button>
+                </div>
+                <div class="text-center text-[11px] text-[var(--text-muted)]">or Email & Password</div>
+                <form id="form-auth" class="space-y-3">
+                  <div class="flex gap-2">
+                    <input id="inp-fname" type="text" placeholder="First Name (sign up)" class="flex-1 px-3 py-2 rounded-xl surface-elevated text-xs" />
+                    <input id="inp-linit" type="text" maxlength="2" placeholder="Last Init." class="w-24 px-3 py-2 rounded-xl surface-elevated text-xs uppercase" />
+                  </div>
+                  <input id="inp-email" type="email" required placeholder="Email" class="w-full px-3 py-2 rounded-xl surface-elevated text-sm" />
+                  <input id="inp-pw" type="password" required placeholder="Password" class="w-full px-3 py-2 rounded-xl surface-elevated text-sm" />
+                  <div id="err-auth" class="text-xs text-red-500 hidden"></div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <button type="submit" data-mode="signin" class="btn-alive py-2.5 rounded-xl bg-red-600 text-white text-xs font-semibold">Sign In</button>
+                    <button type="submit" data-mode="signup" class="btn-alive py-2.5 rounded-xl surface-elevated text-xs font-semibold">Create Account</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          `;
+        } else if (route.view === 'admin') {
+          bodyHtml = renderAdminHtml();
+        } else if (route.view === 'season') {
+          bodyHtml = renderSeasonHtml(route);
+        } else {
+          bodyHtml = `
+            <div class="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+              <div class="flex items-center justify-between gap-4">
+                <div>
+                  <h1 class="text-2xl font-bold">Build Seasons</h1>
+                  <p class="text-xs text-[var(--text-muted)]">Team #451 Cat Attack · Choose or create a robotics season</p>
+                </div>
+                <button id="btn-new-season" class="btn-alive px-4 py-2.5 rounded-xl bg-red-600 text-white text-xs font-semibold">Create New Season +</button>
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                ${state.seasons.length === 0 ? '<div class="md:col-span-3 surface-card rounded-2xl p-10 text-center text-xs text-[var(--text-muted)]">No seasons yet. Click Create New Season +.</div>' : state.seasons.map((s) => `
+                  <a href="#/season/${esc(s.id)}/overview" class="surface-card rounded-2xl p-5 hover:border-red-500 transition-colors block">
+                    <h2 class="text-base font-bold">${esc(s.name)}</h2>
+                    <p class="text-xs text-[var(--text-secondary)] mt-1.5 line-clamp-2">${esc(s.description || 'No description')}</p>
+                  </a>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        }
+
+        document.getElementById('app').innerHTML = `
+          <div class="min-h-screen flex flex-col ${bgClass}">
+            ${headerHtml}
+            <main class="flex-1">${bodyHtml}</main>
+            ${state.modalHtml}
+          </div>
+        `;
+        wireHandlers(route);
+      }
+
+      function renderSeasonHtml(route) {
+        if (!state.activeSeason || state.activeSeason.id !== route.seasonId) {
+          return '<div class="p-12 text-center text-xs text-[var(--text-muted)]">Loading season...</div>';
+        }
+        const s = state.activeSeason;
+        const { sortedGroups, byGroup } = computeWbs();
+        const allComputed = Array.from(byGroup.values()).flat();
+        const tabs = ['overview', 'tasks', 'gantt', 'activity'];
+
+        let tabHtml = '';
+        if (route.tab === 'overview') {
+          const total = allComputed.length;
+          const done = allComputed.filter((t) => t.status === 'done').length;
+          const pct = total ? Math.round(allComputed.reduce((a, t) => a + (t.status === 'done' ? 100 : t.status === 'not_started' ? 0 : t.progress_percent), 0) / total) : 0;
+          tabHtml = `
+            <div class="space-y-5">
+              <div class="surface-card rounded-2xl p-6">
+                <div class="flex justify-between items-end mb-2">
+                  <div><h3 class="text-base font-bold">Season Progress</h3><p class="text-xs text-[var(--text-muted)] font-mono-tab">${done}/${total} tasks done</p></div>
+                  <div class="text-2xl font-extrabold font-mono-tab text-red-500">${pct}%</div>
+                </div>
+                <div class="h-3.5 rounded-full surface-elevated overflow-hidden"><div class="h-full bg-red-600" style="width:${pct}%"></div></div>
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div class="surface-card rounded-2xl p-5"><h4 class="text-sm font-bold mb-3">Status Breakdown</h4><div class="h-56"><canvas id="gh-chart-pie"></canvas></div></div>
+                <div class="surface-card rounded-2xl p-5"><h4 class="text-sm font-bold mb-3">Tasks by Group</h4><div class="h-56"><canvas id="gh-chart-bar"></canvas></div></div>
+              </div>
+            </div>
+          `;
+        } else if (route.tab === 'tasks') {
+          tabHtml = `
+            <div class="space-y-4">
+              <div class="flex justify-between items-center">
+                <h2 class="text-base font-bold">Task Chart</h2>
+                <button id="btn-add-group" class="btn-alive px-3.5 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold">+ New Task Group</button>
+              </div>
+              ${sortedGroups.map((g, idx) => {
+                const list = byGroup.get(g.id) || [];
+                return `
+                  <div class="surface-card rounded-2xl overflow-hidden">
+                    <div class="px-4 py-3 surface-elevated flex items-center justify-between gap-2">
+                      <div class="flex items-center gap-2">
+                        <span class="w-3 h-3 rounded-sm" style="background:${esc(g.color)}"></span>
+                        <span class="font-mono-tab text-xs text-[var(--text-muted)]">${idx + 1}.0</span>
+                        <span class="text-sm font-bold">${esc(g.name)}</span>
+                      </div>
+                      <div class="flex gap-1.5">
+                        <button data-add-task="${esc(g.id)}" class="btn-alive px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-semibold">+ Task</button>
+                        <button data-del-group="${esc(g.id)}" class="btn-alive px-2 py-1 rounded-lg text-xs text-red-500">Delete</button>
+                      </div>
+                    </div>
+                    <div class="overflow-x-auto">
+                      <table class="w-full text-left text-xs min-w-[700px]">
+                        <thead><tr class="border-b border-[var(--border-hairline)] text-[11px] text-[var(--text-muted)]"><th class="p-2.5">WBS</th><th class="p-2.5">Task</th><th class="p-2.5">Assignees</th><th class="p-2.5">Dates</th><th class="p-2.5">Status</th><th class="p-2.5 text-right">Actions</th></tr></thead>
+                        <tbody class="divide-y divide-[var(--border-hairline)]">
+                          ${list.map((t) => `
+                            <tr>
+                              <td class="p-2.5 font-mono-tab text-[var(--text-muted)]">${esc(t.computed_wbs)}</td>
+                              <td class="p-2.5 font-medium" style="padding-left:${10 + t.depth * 18}px">${esc(t.name)}</td>
+                              <td class="p-2.5"><div class="flex -space-x-1">${(t.assignees || []).map((a) => avatarHtml(a)).join('') || '<span class="text-[var(--text-muted)]">Unassigned</span>'}</div></td>
+                              <td class="p-2.5 font-mono-tab">${esc(t.start_date || '—')} → ${esc(t.end_date || '—')}</td>
+                              <td class="p-2.5 font-mono-tab">${t.status === 'done' ? 'Done (100%)' : t.status === 'in_progress' ? `In Progress (${t.progress_percent}%)` : 'Not Started'}</td>
+                              <td class="p-2.5 text-right space-x-1">
+                                <button data-subtask="${esc(t.id)}" data-group="${esc(g.id)}" class="px-2 py-1 rounded surface-elevated">+Sub</button>
+                                <button data-chat-task="${esc(t.id)}" class="px-2 py-1 rounded surface-elevated">Chat</button>
+                                <button data-del-task="${esc(t.id)}" class="px-2 py-1 rounded text-red-500">Del</button>
+                              </td>
+                            </tr>
+                          `).join('')}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `;
+        } else if (route.tab === 'gantt') {
+          const sortedWeeks = [...state.weeks].sort((a, b) => a.sort_order - b.sort_order);
+          const dayLetters = ['U','M','T','W','R','F','S'];
+          const allDays = [];
+          const wCols = sortedWeeks.map((w) => {
+            const s = new Date(w.start_date + 'T00:00:00');
+            const e = new Date(w.end_date + 'T00:00:00');
+            const span = Math.max(1, Math.min(31, Math.round((e - s) / 86400000) + 1));
+            const days = [];
+            for (let i = 0; i < span; i++) {
+              const d = new Date(s.getFullYear(), s.getMonth(), s.getDate() + i);
+              const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+              const item = { iso, letter: dayLetters[d.getDay()] };
+              days.push(item);
+              allDays.push(item);
+            }
+            return { w, days };
+          });
+          tabHtml = `
+            <div class="surface-card rounded-2xl overflow-hidden">
+              <div class="overflow-x-auto">
+                <div style="min-width:${240 + allDays.length * 26}px">
+                  <div class="flex border-b border-[var(--border-hairline)] surface-elevated">
+                    <div class="w-[240px] shrink-0 p-3 text-xs font-bold border-r border-[var(--border-hairline)]">WBS / Task</div>
+                    <div class="flex">${wCols.map(({ w, days }) => `
+                      <div style="width:${days.length * 26}px" class="border-r border-[var(--border-hairline)] shrink-0">
+                        <div class="text-center py-1 text-[11px] font-bold border-b border-[var(--border-hairline)] truncate px-1">${esc(w.label)}</div>
+                        <div class="flex">${days.map((d) => `<div style="width:26px" class="text-center py-0.5 text-[10px] font-mono-tab text-[var(--text-muted)]">${d.letter}</div>`).join('')}</div>
+                      </div>
+                    `).join('')}</div>
+                  </div>
+                  ${allComputed.map((t) => {
+                    const sIdx = t.start_date ? allDays.findIndex((d) => d.iso === t.start_date) : -1;
+                    const eIdx = t.end_date ? allDays.findIndex((d) => d.iso === t.end_date) : sIdx;
+                    const grp = state.groups.find((g) => g.id === t.group_id);
+                    const bar = sIdx >= 0 ? `<div style="left:${sIdx * 26}px;width:${Math.max(1, (Math.max(sIdx, eIdx) - sIdx + 1)) * 26}px;background:${esc(grp?.color || '#DC2626')}" class="absolute top-1.5 bottom-1.5 rounded text-[10px] text-white px-1.5 flex items-center truncate">${esc(t.name)}</div>` : '';
+                    return `
+                      <div class="flex items-center h-9 border-b border-[var(--border-hairline)]/60">
+                        <div class="w-[240px] shrink-0 px-3 text-xs truncate border-r border-[var(--border-hairline)] font-mono-tab">${esc(t.computed_wbs)} <span class="font-sans">${esc(t.name)}</span></div>
+                        <div class="relative flex-1 h-full">${bar}</div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            </div>
+          `;
+        } else {
+          tabHtml = `
+            <div class="surface-card rounded-2xl p-5 divide-y divide-[var(--border-hairline)]">
+              ${state.logs.map((l) => `<div class="py-2.5 flex justify-between text-xs"><span><strong>${esc(l.actor_name)}</strong> · ${esc(l.summary)}</span><span class="font-mono-tab text-[var(--text-muted)]">${esc(new Date(l.created_at).toLocaleString())}</span></div>`).join('') || '<div class="text-xs text-[var(--text-muted)] py-6 text-center">No logs yet.</div>'}
+            </div>
+          `;
+        }
+
+        return `
+          <div class="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+            <div class="surface-card rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <a href="#/home" class="text-xs text-red-500 font-semibold">← All Seasons</a>
+                <h1 class="text-xl font-bold mt-1">${esc(s.name)}</h1>
+                <p class="text-xs text-[var(--text-secondary)]">${esc(s.description)}</p>
+              </div>
+              <button id="btn-del-season" class="btn-alive px-3 py-1.5 rounded-xl border border-red-600/30 text-red-500 text-xs font-semibold">Delete Season</button>
+            </div>
+            <div class="flex gap-1.5 p-1 rounded-xl surface-card w-fit">
+              ${tabs.map((t) => `<a href="#/season/${esc(s.id)}/${t}" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold capitalize ${route.tab === t ? 'bg-red-600 text-white' : 'text-[var(--text-secondary)]'}">${t === 'tasks' ? 'Task Chart' : t === 'gantt' ? 'Gantt Chart' : t === 'activity' ? 'Activity Log' : 'Overview'}</a>`).join('')}
+            </div>
+            ${tabHtml}
+          </div>
+        `;
+      }
+
+      function renderAdminHtml() {
+        if (!state.adminKey) {
+          return `
+            <div class="max-w-md mx-auto px-4 py-12">
+              <div class="surface-card rounded-2xl p-8 space-y-4">
+                <h1 class="text-lg font-bold">Admin Console</h1>
+                <form id="form-admin-key" class="space-y-3">
+                  <input id="inp-admin-key" type="password" required placeholder="Admin passkey" class="w-full px-3.5 py-2 rounded-xl surface-elevated text-sm" />
+                  <div id="err-admin" class="text-xs text-red-500 hidden"></div>
+                  <button type="submit" class="btn-alive w-full py-2.5 rounded-xl bg-red-600 text-white text-xs font-semibold">Unlock Admin</button>
+                </form>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="max-w-6xl mx-auto px-4 py-8 space-y-6">
+            <h1 class="text-2xl font-bold">Admin Console</h1>
+            <div class="surface-card rounded-2xl overflow-hidden">
+              <table class="w-full text-left text-xs">
+                <thead><tr class="border-b border-[var(--border-hairline)] surface-elevated"><th class="p-3">Member</th><th class="p-3">Email</th><th class="p-3">Status</th><th class="p-3 text-right">Action</th></tr></thead>
+                <tbody class="divide-y divide-[var(--border-hairline)]">
+                  ${state.adminAccounts.map((a) => `
+                    <tr>
+                      <td class="p-3 font-semibold">${esc(a.display_name)}</td>
+                      <td class="p-3">${esc(a.email || 'OAuth')}</td>
+                      <td class="p-3 ${a.is_banned ? 'text-red-500' : 'text-emerald-500'}">${a.is_banned ? 'Banned' : 'Active'}</td>
+                      <td class="p-3 text-right">${a.id !== state.profile?.id ? `<button data-ban-id="${esc(a.id)}" data-ban-next="${!a.is_banned}" class="px-3 py-1 rounded-lg border border-red-500/40 text-red-500">${a.is_banned ? 'Unban' : 'Ban'}</button>` : ''}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+
+      function wireHandlers(route) {
+        document.getElementById('btn-mode')?.addEventListener('click', async () => {
+          state.colorMode = state.colorMode === 'dark' ? 'light' : 'dark';
+          if (state.client && state.profile) {
+            await state.client.from('profiles').update({ color_mode: state.colorMode }).eq('id', state.profile.id);
+          }
+          render();
+        });
+
+        document.getElementById('btn-profile')?.addEventListener('click', () => {
+          state.modalHtml = `
+            <div id="modal-bg" class="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
+              <div class="surface-card rounded-2xl p-6 w-full max-w-md space-y-4 pop-in">
+                <div class="flex justify-between items-center"><h3 class="font-bold">Profile & Themes</h3><button id="m-close" class="text-xs">Close</button></div>
+                <div class="space-y-2">
+                  <div class="text-xs font-semibold">Theme Style</div>
+                  <select id="sel-theme" class="w-full px-3 py-2 rounded-xl surface-elevated text-xs">
+                    <option value="carbon-diamond" ${state.themePreset === 'carbon-diamond' ? 'selected' : ''}>Carbon Diamond Grid</option>
+                    <option value="high-contrast-matte" ${state.themePreset === 'high-contrast-matte' ? 'selected' : ''}>High-Contrast Matte</option>
+                    <option value="slate-circuit" ${state.themePreset === 'slate-circuit' ? 'selected' : ''}>Slate Circuit</option>
+                  </select>
+                </div>
+                <div class="flex gap-2">
+                  ${state.profile?.email ? '<button id="m-reset-pw" class="flex-1 py-2 rounded-xl surface-elevated text-xs font-semibold">Send Password Reset</button>' : ''}
+                  <button id="m-signout" class="flex-1 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold">Sign Out</button>
+                </div>
+              </div>
+            </div>
+          `;
+          render();
+          document.getElementById('m-close')?.addEventListener('click', () => { state.modalHtml = ''; render(); });
+          document.getElementById('sel-theme')?.addEventListener('change', async (e) => {
+            state.themePreset = e.target.value;
+            if (state.client && state.profile) await state.client.from('profiles').update({ theme_preset: state.themePreset }).eq('id', state.profile.id);
+            render();
+          });
+          document.getElementById('m-reset-pw')?.addEventListener('click', async () => {
+            await state.client.auth.resetPasswordForEmail(state.profile.email);
+            state.modalHtml = '';
+            render();
+          });
+          document.getElementById('m-signout')?.addEventListener('click', async () => {
+            await state.client.auth.signOut();
+            state.modalHtml = '';
+            window.location.hash = '#/auth';
+          });
+        });
+
+        document.getElementById('btn-signout-ban')?.addEventListener('click', async () => {
+          await state.client?.auth.signOut();
+          window.location.hash = '#/auth';
+        });
+
+        document.getElementById('form-setup')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          state.supabaseUrl = document.getElementById('inp-sb-url').value.trim().replace(/\/+$/, '');
+          state.supabaseKey = document.getElementById('inp-sb-key').value.trim();
+          localStorage.setItem('taskcat_supabase_url', state.supabaseUrl);
+          localStorage.setItem('taskcat_supabase_anon_key', state.supabaseKey);
+          initSupabase();
+          window.location.hash = '#/passkey';
+          render();
+        });
+
+        document.getElementById('form-passkey')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const attempt = document.getElementById('inp-passkey').value.trim();
+          const errEl = document.getElementById('err-passkey');
+          if (!state.client) return;
+          const { data, error } = await state.client.rpc('verify_team_passkey', { attempt });
+          if (error || data !== true) {
+            errEl.textContent = error?.message || 'Incorrect passkey';
+            errEl.classList.remove('hidden');
+          } else {
+            state.passkeyOk = true;
+            localStorage.setItem('taskcat_team_passkey_ok', 'true');
+            window.location.hash = state.session ? '#/home' : '#/auth';
+          }
+        });
+
+        document.getElementById('btn-discord')?.addEventListener('click', () => state.client?.auth.signInWithOAuth({ provider: 'discord', options: { redirectTo: location.origin + location.pathname } }));
+        document.getElementById('btn-github')?.addEventListener('click', () => state.client?.auth.signInWithOAuth({ provider: 'github', options: { redirectTo: location.origin + location.pathname } }));
+
+        document.getElementById('form-auth')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const mode = e.submitter?.dataset.mode || 'signin';
+          const email = document.getElementById('inp-email').value.trim();
+          const password = document.getElementById('inp-pw').value;
+          const errEl = document.getElementById('err-auth');
+          if (mode === 'signup') {
+            const f = document.getElementById('inp-fname').value.trim();
+            const l = document.getElementById('inp-linit').value.trim().slice(0, 1).toUpperCase();
+            if (!f || !l) { errEl.textContent = 'Enter First Name and Last Initial'; errEl.classList.remove('hidden'); return; }
+            const { error } = await state.client.auth.signUp({ email, password, options: { data: { display_name: `${f} ${l}.` } } });
+            if (error) { errEl.textContent = error.message; errEl.classList.remove('hidden'); }
+          } else {
+            const { error } = await state.client.auth.signInWithPassword({ email, password });
+            if (error) { errEl.textContent = error.message; errEl.classList.remove('hidden'); }
+          }
+        });
+
+        document.getElementById('btn-new-season')?.addEventListener('click', () => {
+          state.modalHtml = `
+            <div class="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
+              <form id="form-new-season" class="surface-card rounded-2xl p-6 w-full max-w-md space-y-3 pop-in">
+                <h3 class="font-bold">Create New Season</h3>
+                <input id="ns-name" required placeholder="Season Name (e.g. 2026)" class="w-full px-3 py-2 rounded-xl surface-elevated text-sm" />
+                <textarea id="ns-desc" placeholder="Optional Description" class="w-full px-3 py-2 rounded-xl surface-elevated text-sm"></textarea>
+                <div class="flex justify-end gap-2"><button type="button" id="ns-cancel" class="px-3 py-1.5 rounded-xl surface-elevated text-xs">Cancel</button><button type="submit" class="px-4 py-1.5 rounded-xl bg-red-600 text-white text-xs font-semibold">Create</button></div>
+              </form>
+            </div>
+          `;
+          render();
+          document.getElementById('ns-cancel')?.addEventListener('click', () => { state.modalHtml = ''; render(); });
+          document.getElementById('form-new-season')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const name = document.getElementById('ns-name').value.trim();
+            const description = document.getElementById('ns-desc').value.trim();
+            const { data } = await state.client.from('seasons').insert({ name, description, created_by: state.profile.id }).select('*').single();
+            if (data) {
+              await state.client.from('gantt_weeks').insert(defaultWeeks(data.id));
+              state.modalHtml = '';
+              await loadCore();
+              window.location.hash = `#/season/${data.id}/tasks`;
+            }
+          });
+        });
+
+        if (route.view === 'season') {
+          if (route.tab === 'overview' && window.Chart) {
+            const pieEl = document.getElementById('gh-chart-pie');
+            const barEl = document.getElementById('gh-chart-bar');
+            const { sortedGroups, byGroup } = computeWbs();
+            const all = Array.from(byGroup.values()).flat();
+            if (pieEl && all.length) {
+              state.charts.push(new window.Chart(pieEl, {
+                type: 'doughnut',
+                data: {
+                  labels: ['Done', 'In Progress', 'Not Started'],
+                  datasets: [{ data: [all.filter((t) => t.status === 'done').length, all.filter((t) => t.status === 'in_progress').length, all.filter((t) => t.status === 'not_started').length], backgroundColor: ['#16A34A', '#D97706', '#DC2626'] }],
+                },
+                options: { responsive: true, maintainAspectRatio: false },
+              }));
+            }
+            if (barEl && sortedGroups.length) {
+              state.charts.push(new window.Chart(barEl, {
+                type: 'bar',
+                data: {
+                  labels: sortedGroups.map((g) => g.name),
+                  datasets: [{ label: 'Tasks', data: sortedGroups.map((g) => (byGroup.get(g.id) || []).length), backgroundColor: '#DC2626' }],
+                },
+                options: { responsive: true, maintainAspectRatio: false },
+              }));
+            }
+          }
+
+          document.getElementById('btn-del-season')?.addEventListener('click', async () => {
+            await state.client.from('seasons').delete().eq('id', route.seasonId);
+            await loadCore();
+            window.location.hash = '#/home';
+          });
+
+          document.getElementById('btn-add-group')?.addEventListener('click', () => {
+            state.modalHtml = `
+              <div class="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
+                <form id="form-grp" class="surface-card rounded-2xl p-6 w-full max-w-sm space-y-3 pop-in">
+                  <h3 class="font-bold">New Task Group</h3>
+                  <input id="grp-name" required placeholder="Group Name" class="w-full px-3 py-2 rounded-xl surface-elevated text-sm" />
+                  <input id="grp-color" type="color" value="#DC2626" class="w-12 h-9 rounded" />
+                  <div class="flex justify-end gap-2"><button type="button" id="grp-cancel" class="px-3 py-1.5 rounded-xl surface-elevated text-xs">Cancel</button><button type="submit" class="px-4 py-1.5 rounded-xl bg-red-600 text-white text-xs font-semibold">Save</button></div>
+                </form>
+              </div>
+            `;
+            render();
+            document.getElementById('grp-cancel')?.addEventListener('click', () => { state.modalHtml = ''; render(); });
+            document.getElementById('form-grp')?.addEventListener('submit', async (e) => {
+              e.preventDefault();
+              await state.client.from('task_groups').insert({
+                season_id: route.seasonId,
+                name: document.getElementById('grp-name').value.trim(),
+                color: document.getElementById('grp-color').value,
+                sort_order: state.groups.length,
+              });
+              state.modalHtml = '';
+              await loadSeason(route.seasonId);
+              render();
+            });
+          });
+
+          document.querySelectorAll('[data-del-group]').forEach((btn) =>
+            btn.addEventListener('click', async () => {
+              await state.client.from('task_groups').delete().eq('id', btn.dataset.delGroup);
+              await loadSeason(route.seasonId);
+              render();
+            }),
+          );
+
+          document.querySelectorAll('[data-add-task], [data-subtask]').forEach((btn) =>
+            btn.addEventListener('click', () => {
+              const gid = btn.dataset.addTask || btn.dataset.group;
+              const pid = btn.dataset.subtask || null;
+              state.modalHtml = `
+                <div class="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
+                  <form id="form-tsk" class="surface-card rounded-2xl p-6 w-full max-w-md space-y-3 pop-in">
+                    <h3 class="font-bold">${pid ? 'New Sub-Task' : 'New Task'}</h3>
+                    <input id="tsk-name" required placeholder="Task Name" class="w-full px-3 py-2 rounded-xl surface-elevated text-sm" />
+                    <div class="grid grid-cols-2 gap-2">
+                      <input id="tsk-start" type="date" class="px-3 py-2 rounded-xl surface-elevated text-xs" />
+                      <input id="tsk-end" type="date" class="px-3 py-2 rounded-xl surface-elevated text-xs" />
+                    </div>
+                    <select id="tsk-status" class="w-full px-3 py-2 rounded-xl surface-elevated text-xs">
+                      <option value="not_started">Not Started</option>
+                      <option value="in_progress">In Progress (50%)</option>
+                      <option value="done">Done</option>
+                    </select>
+                    <label class="flex items-center gap-2 text-xs"><input id="tsk-self" type="checkbox" checked /> Assign Myself</label>
+                    <input id="tsk-manual" placeholder="Optional manual teammate name" class="w-full px-3 py-2 rounded-xl surface-elevated text-xs" />
+                    <div class="flex justify-end gap-2"><button type="button" id="tsk-cancel" class="px-3 py-1.5 rounded-xl surface-elevated text-xs">Cancel</button><button type="submit" class="px-4 py-1.5 rounded-xl bg-red-600 text-white text-xs font-semibold">Create</button></div>
+                  </form>
+                </div>
+              `;
+              render();
+              document.getElementById('tsk-cancel')?.addEventListener('click', () => { state.modalHtml = ''; render(); });
+              document.getElementById('form-tsk')?.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const status = document.getElementById('tsk-status').value;
+                const assignees = [];
+                if (document.getElementById('tsk-self').checked && state.profile) {
+                  assignees.push({ id: state.profile.id, name: state.profile.display_name, avatar_url: state.profile.avatar_url, is_manual: false });
+                }
+                const manual = document.getElementById('tsk-manual').value.trim();
+                if (manual) assignees.push({ id: 'manual:' + manual.toLowerCase(), name: manual, is_manual: true });
+                await state.client.from('tasks').insert({
+                  season_id: route.seasonId,
+                  group_id: gid,
+                  parent_task_id: pid,
+                  name: document.getElementById('tsk-name').value.trim(),
+                  start_date: document.getElementById('tsk-start').value || null,
+                  end_date: document.getElementById('tsk-end').value || null,
+                  status,
+                  progress_percent: status === 'done' ? 100 : status === 'in_progress' ? 50 : 0,
+                  assignees,
+                  created_by: state.profile?.id,
+                });
+                state.modalHtml = '';
+                await loadSeason(route.seasonId);
+                render();
+              });
+            }),
+          );
+
+          document.querySelectorAll('[data-del-task]').forEach((btn) =>
+            btn.addEventListener('click', async () => {
+              await state.client.from('tasks').delete().eq('id', btn.dataset.delTask);
+              await loadSeason(route.seasonId);
+              render();
+            }),
+          );
+        }
+
+        if (route.view === 'admin') {
+          document.getElementById('form-admin-key')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const key = document.getElementById('inp-admin-key').value.trim();
+            const { data } = await state.client.rpc('verify_admin_passkey', { attempt: key });
+            if (data === true) {
+              state.adminKey = key;
+              const acc = await state.client.rpc('admin_list_accounts', { admin_passkey: key });
+              state.adminAccounts = acc.data || [];
+              render();
+            } else {
+              const err = document.getElementById('err-admin');
+              err.textContent = 'Invalid admin passkey';
+              err.classList.remove('hidden');
+            }
+          });
+          document.querySelectorAll('[data-ban-id]').forEach((btn) =>
+            btn.addEventListener('click', async () => {
+              await state.client.rpc('admin_set_user_ban', {
+                admin_passkey: state.adminKey,
+                target_user_id: btn.dataset.banId,
+                banned: btn.dataset.banNext === 'true',
+              });
+              const acc = await state.client.rpc('admin_list_accounts', { admin_passkey: state.adminKey });
+              state.adminAccounts = acc.data || [];
+              render();
+            }),
+          );
+        }
+      }
+
+      async function boot() {
+        applyTheme();
+        initSupabase();
+        if (state.client) {
+          const { data } = await state.client.auth.getSession();
+          state.session = data.session;
+          await loadCore();
+          state.client.auth.onAuthStateChange(async (_ev, sess) => {
+            state.session = sess;
+            await loadCore();
+            const r = parseRoute();
+            if (r.view === 'season') await loadSeason(r.seasonId);
+            render();
+          });
+        }
+        const route = parseRoute();
+        if (route.view === 'season') await loadSeason(route.seasonId);
+        render();
+      }
+
+      window.addEventListener('hashchange', async () => {
+        const route = parseRoute();
+        if (route.view === 'season' && state.activeSeason?.id !== route.seasonId) {
+          await loadSeason(route.seasonId);
+        }
+        render();
+      });
+
+      boot();
+    </script>
+  </body>
+</html>

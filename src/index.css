@@ -1,0 +1,168 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+
+  /* Default Light Mode Variables */
+  --bg-canvas: #f6f7f9;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f0f2f5;
+  --border-hairline: #dfe3ea;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent-primary: #dc2626;
+  --accent-hover: #b91c1c;
+  --accent-soft: rgba(220, 38, 38, 0.1);
+  --pattern-color: rgba(220, 38, 38, 0.045);
+}
+
+html.dark {
+  --bg-canvas: #0b0b0d;
+  --bg-surface: #141418;
+  --bg-elevated: #1c1c22;
+  --border-hairline: #27272f;
+  --text-primary: #f4f4f6;
+  --text-secondary: #b4b4c0;
+  --text-muted: #828292;
+  --accent-primary: #dc2626;
+  --accent-hover: #ef4444;
+  --accent-soft: rgba(220, 38, 38, 0.16);
+  --pattern-color: rgba(220, 38, 38, 0.08);
+}
+
+/* Theme Preset 2: High-Contrast Matte */
+html[data-theme="high-contrast-matte"] {
+  --accent-primary: #ef4444;
+  --accent-hover: #dc2626;
+}
+html.dark[data-theme="high-contrast-matte"] {
+  --bg-canvas: #060607;
+  --bg-surface: #101013;
+  --bg-elevated: #18181d;
+  --border-hairline: #2a2a32;
+}
+
+/* Theme Preset 3: Slate Circuit */
+html[data-theme="slate-circuit"] {
+  --accent-primary: #e11d48;
+  --accent-hover: #be123c;
+  --accent-soft: rgba(225, 29, 72, 0.12);
+}
+html.dark[data-theme="slate-circuit"] {
+  --bg-canvas: #0b1120;
+  --bg-surface: #111827;
+  --bg-elevated: #1e293b;
+  --border-hairline: #263349;
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent-primary: #f43f5e;
+  --accent-hover: #fb7185;
+  --accent-soft: rgba(244, 63, 94, 0.16);
+  --pattern-color: rgba(244, 63, 94, 0.08);
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  margin: 0;
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle Theme Background Textures */
+.bg-pattern-carbon-diamond {
+  background-image:
+    linear-gradient(45deg, var(--pattern-color) 1px, transparent 1px),
+    linear-gradient(-45deg, var(--pattern-color) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+.bg-pattern-slate-circuit {
+  background-image:
+    radial-gradient(var(--pattern-color) 1.25px, transparent 1.25px),
+    linear-gradient(to right, rgba(148, 163, 184, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.035) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* Tactile Alive Controls */
+.btn-alive {
+  transition:
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.btn-alive:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.btn-alive:active:not(:disabled) {
+  transform: translateY(0) scale(0.97);
+}
+
+.surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.surface-interactive {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  transition:
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.surface-interactive:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-primary);
+  box-shadow: 0 10px 24px -14px rgba(220, 38, 38, 0.45);
+}
+
+@keyframes modalPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-modal-pop {
+  animation: modalPopIn 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-alive:hover,
+  .btn-alive:active,
+  .surface-interactive:hover,
+  .animate-modal-pop {
+    transform: none !important;
+    animation: none !important;
+    transition: none !important;
+  }
+}

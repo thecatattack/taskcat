@@ -1,0 +1,252 @@
+import React, { useState } from 'react';
+import { Calendar, FolderKanban, Plus, ArrowRight, X } from 'lucide-react';
+import { createDefaultGanttWeeks, formatTimestamp } from '../lib/wbs';
+import { getSupabaseClient } from '../lib/supabase';
+import type { Profile, Season } from '../types/taskcat';
+
+interface HomeSeasonsProps {
+  seasons: Season[];
+  loading: boolean;
+  profile: Profile;
+  onOpenSeason: (seasonId: string) => void;
+  onSeasonCreated: (season: Season) => void;
+}
+
+export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
+  seasons,
+  loading,
+  profile,
+  onOpenSeason,
+  onSeasonCreated,
+}) => {
+  const [showCreate, setShowCreate] = useState(false);
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [kickoffDate, setKickoffDate] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setError('Season name is required.');
+      return;
+    }
+
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    setCreating(true);
+    setError('');
+    try {
+      const { data: season, error: insertErr } = await supabase
+        .from('seasons')
+        .insert({
+          name: name.trim(),
+          description: description.trim(),
+          created_by: profile.id,
+        })
+        .select('*')
+        .single();
+
+      if (insertErr || !season) {
+        setError(insertErr?.message || 'Could not create season.');
+        setCreating(false);
+        return;
+      }
+
+      // Seed Build Week 1..7 and Comp Week 0..7
+      const weeks = createDefaultGanttWeeks(season.id, kickoffDate || undefined);
+      await supabase.from('gantt_weeks').insert(weeks);
+
+      await supabase.from('activity_logs').insert({
+        season_id: season.id,
+        user_id: profile.id,
+        actor_name: profile.display_name,
+        action_type: 'season_created',
+        summary: `Created season "${season.name}"`,
+        details: { season_name: season.name },
+      });
+
+      setName('');
+      setDescription('');
+      setKickoffDate('');
+      setShowCreate(false);
+      onSeasonCreated(season as Season);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create season.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">Build Seasons</h1>
+          <p className="text-sm text-[var(--text-secondary)] mt-1">
+            Team #451 Cat Attack · Select a season to manage tasks, charts, and build weeks.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowCreate(true)}
+          className="btn-alive px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-semibold text-sm inline-flex items-center gap-2 shrink-0 whitespace-nowrap shadow-sm"
+        >
+          <span>Create New Season</span>
+          <Plus className="w-4 h-4" />
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[1, 2, 3].map((i) => (
+            <div
+              key={i}
+              className="surface-card rounded-2xl p-6 h-40 animate-pulse bg-[var(--bg-surface)]"
+            />
+          ))}
+        </div>
+      ) : seasons.length === 0 ? (
+        <div className="surface-card rounded-2xl p-12 text-center">
+          <div className="w-12 h-12 rounded-2xl bg-red-600/15 border border-red-600/30 text-red-500 mx-auto mb-4 flex items-center justify-center">
+            <FolderKanban className="w-6 h-6" />
+          </div>
+          <h2 className="text-lg font-bold mb-1">No seasons created yet</h2>
+          <p className="text-sm text-[var(--text-secondary)] max-w-md mx-auto mb-6">
+            Start your first FRC build season to organize subsystems, assign teammates, and map out
+            Build Weeks 1–7 and Competition Weeks.
+          </p>
+          <button
+            type="button"
+            onClick={() => setShowCreate(true)}
+            className="btn-alive px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-semibold text-sm inline-flex items-center gap-2"
+          >
+            <span>Create New Season +</span>
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {seasons.map((season) => (
+            <button
+              key={season.id}
+              type="button"
+              onClick={() => onOpenSeason(season.id)}
+              className="surface-interactive rounded-2xl p-6 text-left flex flex-col justify-between min-h-[172px] group"
+            >
+              <div>
+                <div className="flex items-start justify-between gap-3">
+                  <h2 className="text-lg font-bold tracking-tight group-hover:text-red-500 transition-colors">
+                    {season.name}
+                  </h2>
+                  <ArrowRight className="w-4 h-4 text-[var(--text-muted)] group-hover:text-red-500 group-hover:translate-x-0.5 transition-all shrink-0 mt-1" />
+                </div>
+                <p className="text-sm text-[var(--text-secondary)] mt-2 line-clamp-2">
+                  {season.description || 'No description added yet.'}
+                </p>
+              </div>
+
+              <div className="pt-4 mt-4 border-t border-[var(--border-hairline)] flex items-center gap-2 text-xs text-[var(--text-muted)] font-mono-tabular">
+                <Calendar className="w-3.5 h-3.5 text-red-500" />
+                <span>Created {formatTimestamp(season.created_at)}</span>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Create Season Modal */}
+      {showCreate && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+          onClick={() => setShowCreate(false)}
+        >
+          <div
+            className="w-full max-w-md surface-card rounded-2xl p-6 animate-modal-pop"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-4 border-b border-[var(--border-hairline)]">
+              <h2 className="text-lg font-bold">Create New Season</h2>
+              <button
+                type="button"
+                onClick={() => setShowCreate(false)}
+                className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreate} className="space-y-4 pt-5">
+              <div>
+                <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                  Season Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. 2026 REBUILT"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm focus:outline-none focus:border-red-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                  Description (Optional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Subsystem goals, regional schedule, or robot strategy notes..."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm focus:outline-none focus:border-red-500 resize-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                  Build Week 1 Start Sunday (Optional)
+                </label>
+                <input
+                  type="date"
+                  value={kickoffDate}
+                  onChange={(e) => setKickoffDate(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm font-mono-tabular focus:outline-none focus:border-red-500"
+                />
+                <p className="text-[11px] text-[var(--text-muted)] mt-1">
+                  Automatically populates Build Weeks 1–7 and Comp Weeks 0–7 (editable anytime).
+                </p>
+              </div>
+
+              {error && (
+                <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/25 rounded-lg px-3 py-2">
+                  {error}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreate(false)}
+                  className="btn-alive px-4 py-2 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className="btn-alive px-5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold disabled:opacity-60"
+                >
+                  {creating ? 'Creating...' : 'Create Season'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

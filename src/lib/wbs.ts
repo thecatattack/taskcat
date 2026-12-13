@@ -1,0 +1,199 @@
+import type { ComputedTask, GanttWeek, ParticipantRef, Task, TaskGroup } from '../types/taskcat';
+
+export function buildComputedTasksByGroup(
+  groups: TaskGroup[],
+  tasks: Task[],
+): Map<string, ComputedTask[]> {
+  const sortedGroups = [...groups].sort((a, b) => a.sort_order - b.sort_order);
+  const result = new Map<string, ComputedTask[]>();
+
+  sortedGroups.forEach((group, groupIdx) => {
+    const groupPrefix = `${groupIdx + 1}`;
+    const groupTasks = tasks.filter((t) => t.group_id === group.id);
+
+    const childrenByParent = new Map<string, Task[]>();
+    const groupTaskIds = new Set(groupTasks.map((t) => t.id));
+
+    for (const task of groupTasks) {
+      const parentKey =
+        task.parent_task_id && groupTaskIds.has(task.parent_task_id)
+          ? task.parent_task_id
+          : '__root__';
+      const arr = childrenByParent.get(parentKey) || [];
+      arr.push(task);
+      childrenByParent.set(parentKey, arr);
+    }
+
+    for (const arr of childrenByParent.values()) {
+      arr.sort((a, b) => {
+        if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+        return a.created_at.localeCompare(b.created_at);
+      });
+    }
+
+    const flattened: ComputedTask[] = [];
+    const visit = (parentId: string, prefix: string, depth: number) => {
+      const list = childrenByParent.get(parentId) || [];
+      list.forEach((task, idx) => {
+        const wbs = `${prefix}.${idx + 1}`;
+        const kids = childrenByParent.get(task.id) || [];
+        flattened.push({
+          ...task,
+          computed_wbs: wbs,
+          depth,
+          has_children: kids.length > 0,
+        });
+        if (kids.length > 0) {
+          visit(task.id, wbs, depth + 1);
+        }
+      });
+    };
+
+    visit('__root__', groupPrefix, 0);
+    result.set(group.id, flattened);
+  });
+
+  return result;
+}
+
+export function getVisibleTasksInGroup(
+  computedTasks: ComputedTask[],
+  collapsedIds: Set<string>,
+): ComputedTask[] {
+  const visible: ComputedTask[] = [];
+  const hiddenByAncestor = new Set<string>();
+
+  for (const task of computedTasks) {
+    if (task.parent_task_id && hiddenByAncestor.has(task.parent_task_id)) {
+      hiddenByAncestor.add(task.id);
+      continue;
+    }
+    visible.push(task);
+    if (collapsedIds.has(task.id)) {
+      hiddenByAncestor.add(task.id);
+    }
+  }
+  return visible;
+}
+
+export function createDefaultGanttWeeks(seasonId: string, kickoffSunday?: string): Omit<GanttWeek, 'id' | 'created_at'>[] {
+  // Default to the Sunday of the current/next January kickoff week
+  const baseDate = kickoffSunday
+    ? parseISODate(kickoffSunday)
+    : getDefaultKickoffSunday();
+
+  const labels = [
+    'Build Week 1',
+    'Build Week 2',
+    'Build Week 3',
+    'Build Week 4',
+    'Build Week 5',
+    'Build Week 6',
+    'Build Week 7',
+    'Comp Week 0',
+    'Comp Week 1',
+    'Comp Week 2',
+    'Comp Week 3',
+    'Comp Week 4',
+    'Comp Week 5',
+    'Comp Week 6',
+    'Comp Week 7',
+  ];
+
+  return labels.map((label, index) => {
+    const start = addDays(baseDate, index * 7);
+    const end = addDays(start, 6);
+    return {
+      season_id: seasonId,
+      label,
+      start_date: formatISODate(start),
+      end_date: formatISODate(end),
+      sort_order: index,
+    };
+  });
+}
+
+function getDefaultKickoffSunday(): Date {
+  const now = new Date();
+  const year = now.getFullYear();
+  const jan4 = new Date(year, 0, 4);
+  const day = jan4.getDay();
+  return addDays(jan4, -day);
+}
+
+export function parseISODate(dateStr: string): Date {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+}
+
+export function formatISODate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function addDays(date: Date, days: number): Date {
+  const copy = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  copy.setDate(copy.getDate() + days);
+  return copy;
+}
+
+export function diffDays(startStr: string, endStr: string): number {
+  const s = parseISODate(startStr);
+  const e = parseISODate(endStr);
+  return Math.round((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+export function formatShortDate(dateStr: string | null): string {
+  if (!dateStr) return 'Unset';
+  const d = parseISODate(dateStr);
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+export function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'TM';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+const AVATAR_PALETTE = [
+  '#DC2626',
+  '#B91C1C',
+  '#D97706',
+  '#059669',
+  '#2563EB',
+  '#7C3AED',
+  '#DB2777',
+  '#0891B2',
+];
+
+export function getAvatarColor(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return AVATAR_PALETTE[hash % AVATAR_PALETTE.length];
+}
+
+export function makeManualParticipant(name: string): ParticipantRef {
+  const clean = name.trim();
+  const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  return {
+    id: `manual:${slug}`,
+    name: clean,
+    avatar_url: null,
+    is_manual: true,
+  };
+}
+
+export function formatTimestamp(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}

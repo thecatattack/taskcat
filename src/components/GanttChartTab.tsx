@@ -1,0 +1,774 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  CalendarCog,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  GitBranch,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { getSupabaseClient } from '../lib/supabase';
+import {
+  addDays,
+  diffDays,
+  formatISODate,
+  formatShortDate,
+  getVisibleTasksInGroup,
+  parseISODate,
+} from '../lib/wbs';
+import type {
+  ComputedTask,
+  GanttWeek,
+  ParticipantRef,
+  Profile,
+  Season,
+  TaskGroup,
+} from '../types/taskcat';
+import { AvatarStack } from './AvatarChip';
+import { MemberProfilePopup } from './TaskPopups';
+
+interface GanttChartTabProps {
+  season: Season;
+  groups: TaskGroup[];
+  computedByGroup: Map<string, ComputedTask[]>;
+  allComputedTasks: ComputedTask[];
+  weeks: GanttWeek[];
+  profileMap: Map<string, Profile>;
+  currentUser: Profile;
+  onRefreshData: () => Promise<void>;
+}
+
+const DAY_LETTERS = ['U', 'M', 'T', 'W', 'R', 'F', 'S'];
+const DAY_WIDTH = 28;
+const ROW_HEIGHT = 38;
+const LABEL_COL_WIDTH = 260;
+
+type GanttRow =
+  | { kind: 'group'; group: TaskGroup; wbsPrefix: string }
+  | { kind: 'task'; task: ComputedTask; groupColor: string };
+
+export const GanttChartTab: React.FC<GanttChartTabProps> = ({
+  season,
+  groups,
+  computedByGroup,
+  allComputedTasks,
+  weeks,
+  profileMap,
+  currentUser,
+  onRefreshData,
+}) => {
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
+  const [showDependencies, setShowDependencies] = useState(true);
+  const [selectedTask, setSelectedTask] = useState<ComputedTask | null>(null);
+  const [selectedParticipant, setSelectedParticipant] = useState<ParticipantRef | null>(null);
+
+  // Manage Weeks Modal
+  const [showWeeksModal, setShowWeeksModal] = useState(false);
+  const [editableWeeks, setEditableWeeks] = useState<GanttWeek[]>([]);
+  const [savingWeeks, setSavingWeeks] = useState(false);
+
+  const sortedGroups = [...groups].sort((a, b) => a.sort_order - b.sort_order);
+  const sortedWeeks = [...weeks].sort((a, b) => a.sort_order - b.sort_order);
+
+  // Build day columns across all configured weeks
+  const { weekColumns, allDays, timelineStart } = useMemo(() => {
+    const cols: { week: GanttWeek; days: { dateStr: string; letter: string }[] }[] = [];
+    const daysList: { dateStr: string; letter: string }[] = [];
+
+    for (const w of sortedWeeks) {
+      const span = Math.max(1, Math.min(31, diffDays(w.start_date, w.end_date) + 1));
+      const wDays: { dateStr: string; letter: string }[] = [];
+      const startObj = parseISODate(w.start_date);
+      for (let i = 0; i < span; i++) {
+        const d = addDays(startObj, i);
+        const info = {
+          dateStr: formatISODate(d),
+          letter: DAY_LETTERS[d.getDay()],
+        };
+        wDays.push(info);
+        daysList.push(info);
+      }
+      cols.push({ week: w, days: wDays });
+    }
+
+    return {
+      weekColumns: cols,
+      allDays: daysList,
+      timelineStart: daysList[0]?.dateStr || null,
+    };
+  }, [sortedWeeks]);
+
+  const dayIndexByDate = useMemo(() => {
+    const map = new Map<string, number>();
+    allDays.forEach((d, idx) => map.set(d.dateStr, idx));
+    return map;
+  }, [allDays]);
+
+  // Flatten visible rows (groups + collapsible tasks)
+  const rows: GanttRow[] = useMemo(() => {
+    const list: GanttRow[] = [];
+    sortedGroups.forEach((group, gIdx) => {
+      list.push({ kind: 'group', group, wbsPrefix: `${gIdx + 1}` });
+      const groupTasks = computedByGroup.get(group.id) || [];
+      const visible = getVisibleTasksInGroup(groupTasks, collapsedIds);
+      for (const task of visible) {
+        list.push({ kind: 'task', task, groupColor: group.color });
+      }
+    });
+    return list;
+  }, [sortedGroups, computedByGroup, collapsedIds]);
+
+  // Compute bar positions for tasks & SVG dependency connectors
+  const barGeometryByTaskId = useMemo(() => {
+    const map = new Map<
+      string,
+      { left: number; width: number; rowIndex: number; centerY: number }
+    >();
+    if (!timelineStart || allDays.length === 0) return map;
+
+    rows.forEach((row, rowIndex) => {
+      if (row.kind !== 'task') return;
+      const t = row.task;
+      if (!t.start_date && !t.end_date) return;
+
+      const sStr = t.start_date || t.end_date!;
+      const eStr = t.end_date || t.start_date!;
+
+      let startIdx = dayIndexByDate.get(sStr);
+      if (startIdx === undefined) {
+        startIdx = diffDays(timelineStart, sStr);
+      }
+      let endIdx = dayIndexByDate.get(eStr);
+      if (endIdx === undefined) {
+        endIdx = diffDays(timelineStart, eStr);
+      }
+
+      const clampedStart = Math.max(0, Math.min(allDays.length - 1, startIdx));
+      const clampedEnd = Math.max(clampedStart, Math.min(allDays.length - 1, endIdx));
+
+      if (endIdx < 0 || startIdx >= allDays.length) return;
+
+      const left = clampedStart * DAY_WIDTH;
+      const width = Math.max(DAY_WIDTH, (clampedEnd - clampedStart + 1) * DAY_WIDTH);
+      const centerY = rowIndex * ROW_HEIGHT + ROW_HEIGHT / 2;
+      map.set(t.id, { left, width, rowIndex, centerY });
+    });
+
+    return map;
+  }, [rows, allDays, timelineStart, dayIndexByDate]);
+
+  const toggleCollapse = (taskId: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(taskId)) next.delete(taskId);
+      else next.add(taskId);
+      return next;
+    });
+  };
+
+  /* Week Editor Actions */
+  const openManageWeeks = () => {
+    setEditableWeeks(sortedWeeks.map((w) => ({ ...w })));
+    setShowWeeksModal(true);
+  };
+
+  const addWeekRow = () => {
+    const last = editableWeeks[editableWeeks.length - 1];
+    const nextStart = last ? addDays(parseISODate(last.end_date), 1) : new Date();
+    const nextEnd = addDays(nextStart, 6);
+    setEditableWeeks((prev) => [
+      ...prev,
+      {
+        id: `new-${Date.now()}-${Math.random()}`,
+        season_id: season.id,
+        label: `Week ${prev.length + 1}`,
+        start_date: formatISODate(nextStart),
+        end_date: formatISODate(nextEnd),
+        sort_order: prev.length,
+      },
+    ]);
+  };
+
+  const moveWeek = (index: number, dir: -1 | 1) => {
+    const target = index + dir;
+    if (target < 0 || target >= editableWeeks.length) return;
+    const copy = [...editableWeeks];
+    [copy[index], copy[target]] = [copy[target], copy[index]];
+    setEditableWeeks(copy.map((w, i) => ({ ...w, sort_order: i })));
+  };
+
+  const saveWeeks = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    setSavingWeeks(true);
+    try {
+      await supabase.from('gantt_weeks').delete().eq('season_id', season.id);
+      if (editableWeeks.length > 0) {
+        const rowsToInsert = editableWeeks.map((w, idx) => ({
+          season_id: season.id,
+          label: w.label.trim() || `Week ${idx + 1}`,
+          start_date: w.start_date,
+          end_date: w.end_date < w.start_date ? w.start_date : w.end_date,
+          sort_order: idx,
+        }));
+        await supabase.from('gantt_weeks').insert(rowsToInsert);
+      }
+      await supabase.from('activity_logs').insert({
+        season_id: season.id,
+        user_id: currentUser.id,
+        actor_name: currentUser.display_name,
+        action_type: 'gantt_weeks_updated',
+        summary: `Updated Gantt week schedule (${editableWeeks.length} weeks)`,
+        details: {},
+      });
+      setShowWeeksModal(false);
+      await onRefreshData();
+    } finally {
+      setSavingWeeks(false);
+    }
+  };
+
+  const totalTimelineWidth = Math.max(400, allDays.length * DAY_WIDTH);
+  const totalRowsHeight = Math.max(120, rows.length * ROW_HEIGHT);
+  const taskById = new Map(allComputedTasks.map((t) => [t.id, t]));
+
+  return (
+    <div className="space-y-4">
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold">Season Gantt Timeline</h2>
+          <p className="text-xs text-[var(--text-muted)]">
+            Click any bar to inspect task details · Toggle dependency connectors or customize week dates.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowDependencies((v) => !v)}
+            className={`btn-alive px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ${
+              showDependencies
+                ? 'bg-red-600/15 border-red-500 text-red-500'
+                : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)]'
+            }`}
+          >
+            {showDependencies ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+            {showDependencies ? 'Hide Dependencies' : 'Show Dependencies'}
+          </button>
+
+          <button
+            type="button"
+            onClick={openManageWeeks}
+            className="btn-alive px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <CalendarCog className="w-3.5 h-3.5" />
+            Edit Build & Comp Weeks
+          </button>
+        </div>
+      </div>
+
+      {/* Main Gantt Scrollable Viewport */}
+      {sortedWeeks.length === 0 ? (
+        <div className="surface-card rounded-2xl p-10 text-center">
+          <p className="text-sm text-[var(--text-secondary)] mb-4">
+            No weeks configured for this season yet.
+          </p>
+          <button
+            type="button"
+            onClick={openManageWeeks}
+            className="btn-alive px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold"
+          >
+            Add Weeks
+          </button>
+        </div>
+      ) : (
+        <div className="surface-card rounded-2xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <div
+              className="relative"
+              style={{ width: `${LABEL_COL_WIDTH + totalTimelineWidth}px` }}
+            >
+              {/* Top Sticky X-Axis Header */}
+              <div className="flex border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] sticky top-0 z-20">
+                {/* Left Corner Label */}
+                <div
+                  style={{ width: `${LABEL_COL_WIDTH}px` }}
+                  className="shrink-0 sticky left-0 z-30 bg-[var(--bg-elevated)] border-r border-[var(--border-hairline)] px-4 flex items-center text-xs font-bold text-[var(--text-secondary)]"
+                >
+                  WBS / Task Hierarchy
+                </div>
+
+                {/* Week Columns & U M T W R F S Sub-Header */}
+                <div className="flex">
+                  {weekColumns.map(({ week, days }) => (
+                    <div
+                      key={week.id}
+                      style={{ width: `${days.length * DAY_WIDTH}px` }}
+                      className="border-r border-[var(--border-hairline)] shrink-0"
+                    >
+                      <div className="px-2 py-1.5 text-center border-b border-[var(--border-hairline)]">
+                        <div className="text-xs font-bold truncate">{week.label}</div>
+                        <div className="text-[10px] font-mono-tabular text-[var(--text-muted)] truncate">
+                          {formatShortDate(week.start_date)} – {formatShortDate(week.end_date)}
+                        </div>
+                      </div>
+                      <div className="flex">
+                        {days.map((d) => (
+                          <div
+                            key={d.dateStr}
+                            style={{ width: `${DAY_WIDTH}px` }}
+                            title={d.dateStr}
+                            className="text-center py-1 text-[10px] font-mono-tabular font-semibold text-[var(--text-muted)] border-r border-[var(--border-hairline)]/40 last:border-r-0"
+                          >
+                            {d.letter}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Rows Body */}
+              {rows.length === 0 ? (
+                <div className="p-10 text-center text-xs text-[var(--text-muted)]">
+                  Add task groups and tasks with dates in the Task Chart tab to see them plotted on
+                  the Gantt timeline.
+                </div>
+              ) : (
+                <div className="relative" style={{ height: `${totalRowsHeight}px` }}>
+                  {/* Background Day Gridlines */}
+                  <div
+                    className="absolute top-0 bottom-0 flex pointer-events-none"
+                    style={{ left: `${LABEL_COL_WIDTH}px`, width: `${totalTimelineWidth}px` }}
+                  >
+                    {allDays.map((d, i) => (
+                      <div
+                        key={d.dateStr + i}
+                        style={{ width: `${DAY_WIDTH}px` }}
+                        className={`h-full border-r ${
+                          d.letter === 'S'
+                            ? 'border-[var(--border-hairline)]'
+                            : 'border-[var(--border-hairline)]/30'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  {/* SVG Dependency Arrows Layer */}
+                  {showDependencies && (
+                    <svg
+                      className="absolute top-0 pointer-events-none z-10"
+                      style={{ left: `${LABEL_COL_WIDTH}px` }}
+                      width={totalTimelineWidth}
+                      height={totalRowsHeight}
+                    >
+                      <defs>
+                        <marker
+                          id="gantt-arrow"
+                          markerWidth="7"
+                          markerHeight="7"
+                          refX="6"
+                          refY="3.5"
+                          orient="auto"
+                        >
+                          <polygon points="0 0, 7 3.5, 0 7" fill="#EF4444" />
+                        </marker>
+                      </defs>
+
+                      {rows.map((row) => {
+                        if (row.kind !== 'task') return null;
+                        const targetGeo = barGeometryByTaskId.get(row.task.id);
+                        if (!targetGeo || !row.task.dependencies?.length) return null;
+
+                        return row.task.dependencies.map((depId) => {
+                          const srcGeo = barGeometryByTaskId.get(depId);
+                          if (!srcGeo) return null;
+
+                          const x1 = srcGeo.left + srcGeo.width;
+                          const y1 = srcGeo.centerY;
+                          const x2 = targetGeo.left;
+                          const y2 = targetGeo.centerY;
+                          const dx = Math.max(24, Math.abs(x2 - x1) * 0.45);
+                          const path = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+
+                          return (
+                            <path
+                              key={`${depId}->${row.task.id}`}
+                              d={path}
+                              fill="none"
+                              stroke="#EF4444"
+                              strokeWidth="1.6"
+                              strokeOpacity="0.85"
+                              markerEnd="url(#gantt-arrow)"
+                            />
+                          );
+                        });
+                      })}
+                    </svg>
+                  )}
+
+                  {/* Interactive Rows */}
+                  {rows.map((row, idx) => {
+                    if (row.kind === 'group') {
+                      return (
+                        <div
+                          key={`g-${row.group.id}`}
+                          style={{ height: `${ROW_HEIGHT}px` }}
+                          className="flex items-center border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/55"
+                        >
+                          <div
+                            style={{ width: `${LABEL_COL_WIDTH}px` }}
+                            className="shrink-0 sticky left-0 z-20 h-full bg-[var(--bg-elevated)] border-r border-[var(--border-hairline)] px-4 flex items-center gap-2"
+                          >
+                            <span
+                              className="w-2.5 h-2.5 rounded-sm shrink-0"
+                              style={{ backgroundColor: row.group.color }}
+                            />
+                            <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                              {row.wbsPrefix}
+                            </span>
+                            <span className="text-xs font-bold truncate">{row.group.name}</span>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const t = row.task;
+                    const geo = barGeometryByTaskId.get(t.id);
+                    const isCollapsed = collapsedIds.has(t.id);
+                    const pct =
+                      t.status === 'done'
+                        ? 100
+                        : t.status === 'not_started'
+                        ? 0
+                        : t.progress_percent;
+
+                    return (
+                      <div
+                        key={`t-${t.id}-${idx}`}
+                        style={{ height: `${ROW_HEIGHT}px` }}
+                        className="flex items-center border-b border-[var(--border-hairline)]/60 hover:bg-[var(--bg-elevated)]/30"
+                      >
+                        {/* Sticky Task Name Column */}
+                        <div
+                          style={{ width: `${LABEL_COL_WIDTH}px` }}
+                          className="shrink-0 sticky left-0 z-20 h-full bg-[var(--bg-surface)] border-r border-[var(--border-hairline)] px-3 flex items-center gap-1.5"
+                        >
+                          <div
+                            className="flex items-center gap-1 min-w-0 flex-1"
+                            style={{ paddingLeft: `${t.depth * 14}px` }}
+                          >
+                            {t.has_children ? (
+                              <button
+                                type="button"
+                                onClick={() => toggleCollapse(t.id)}
+                                className="p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] shrink-0"
+                              >
+                                {isCollapsed ? (
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            ) : (
+                              <span className="w-4 shrink-0" />
+                            )}
+                            <span className="font-mono-tabular text-[11px] text-[var(--text-muted)] shrink-0">
+                              {t.computed_wbs}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedTask(t)}
+                              className="text-xs font-medium truncate hover:text-red-500 text-left"
+                              title={t.name}
+                            >
+                              {t.name}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Timeline Bar Area */}
+                        <div className="relative h-full flex-1">
+                          {geo ? (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedTask(t)}
+                              style={{
+                                left: `${geo.left}px`,
+                                width: `${geo.width}px`,
+                                backgroundColor: `${row.groupColor}33`,
+                                borderColor: row.groupColor,
+                              }}
+                              className="btn-alive absolute top-1.5 bottom-1.5 rounded-md border overflow-hidden flex items-center px-2 z-10 text-left"
+                              title={`${t.computed_wbs} ${t.name} (${pct}%)`}
+                            >
+                              <span
+                                style={{ width: `${pct}%`, backgroundColor: row.groupColor }}
+                                className="absolute inset-y-0 left-0 opacity-75 pointer-events-none"
+                              />
+                              <span className="relative z-10 text-[11px] font-semibold text-white drop-shadow truncate">
+                                {t.name}
+                              </span>
+                            </button>
+                          ) : (
+                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[10px] text-[var(--text-muted)] italic">
+                              No dates in range
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Block Click Detail Popup */}
+      {selectedTask && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+          onClick={() => setSelectedTask(null)}
+        >
+          <div
+            className="w-full max-w-lg surface-card rounded-2xl p-6 animate-modal-pop"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 pb-4 border-b border-[var(--border-hairline)]">
+              <div>
+                <div className="text-xs font-mono-tabular text-red-500 font-semibold">
+                  WBS {selectedTask.computed_wbs}
+                </div>
+                <h3 className="text-lg font-bold mt-0.5">{selectedTask.name}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedTask(null)}
+                className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="pt-4 space-y-4 text-xs">
+              <div className="grid grid-cols-3 gap-3">
+                <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+                  <div className="text-[var(--text-muted)] mb-0.5">Status</div>
+                  <div className="font-bold font-mono-tabular">
+                    {selectedTask.status === 'done'
+                      ? 'Done (100%)'
+                      : selectedTask.status === 'in_progress'
+                      ? `In Progress (${selectedTask.progress_percent}%)`
+                      : 'Not Started'}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+                  <div className="text-[var(--text-muted)] mb-0.5">Start Date</div>
+                  <div className="font-bold font-mono-tabular">
+                    {formatShortDate(selectedTask.start_date)}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+                  <div className="text-[var(--text-muted)] mb-0.5">End Date</div>
+                  <div className="font-bold font-mono-tabular">
+                    {formatShortDate(selectedTask.end_date)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="text-[var(--text-muted)] font-semibold mb-1.5">Managers</div>
+                  <AvatarStack
+                    participants={selectedTask.managers || []}
+                    profileMap={profileMap}
+                    onSelectParticipant={setSelectedParticipant}
+                  />
+                </div>
+                <div>
+                  <div className="text-[var(--text-muted)] font-semibold mb-1.5">Assigned To</div>
+                  <AvatarStack
+                    participants={selectedTask.assignees || []}
+                    profileMap={profileMap}
+                    onSelectParticipant={setSelectedParticipant}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center gap-1.5 text-[var(--text-muted)] font-semibold mb-1">
+                  <GitBranch className="w-3.5 h-3.5 text-red-500" />
+                  <span>Dependencies</span>
+                </div>
+                <p className="text-[var(--text-secondary)]">
+                  {selectedTask.dependencies?.length
+                    ? selectedTask.dependencies
+                        .map((id) => {
+                          const dep = taskById.get(id);
+                          return dep ? `${dep.computed_wbs} ${dep.name}` : null;
+                        })
+                        .filter(Boolean)
+                        .join(', ')
+                    : 'No predecessor dependencies'}
+                </p>
+              </div>
+
+              <div>
+                <div className="text-[var(--text-muted)] font-semibold mb-1">Notes</div>
+                <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--text-secondary)] whitespace-pre-wrap">
+                  {selectedTask.notes || 'No notes written for this task.'}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Manage Weeks Modal */}
+      {showWeeksModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+          onClick={() => setShowWeeksModal(false)}
+        >
+          <div
+            className="w-full max-w-2xl surface-card rounded-2xl p-6 animate-modal-pop max-h-[88vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
+              <div>
+                <h3 className="text-base font-bold">Edit Build & Competition Weeks</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Rename, reorder, add, remove, or assign real calendar dates to each Gantt week.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWeeksModal(false)}
+                className="p-1 text-[var(--text-muted)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={saveWeeks} className="flex-1 overflow-y-auto pt-4 space-y-2.5 pr-1">
+              {editableWeeks.map((w, idx) => (
+                <div
+                  key={w.id}
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]"
+                >
+                  <input
+                    type="text"
+                    value={w.label}
+                    onChange={(e) => {
+                      const next = [...editableWeeks];
+                      next[idx] = { ...w, label: e.target.value };
+                      setEditableWeeks(next);
+                    }}
+                    className="sm:col-span-4 px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-semibold"
+                  />
+                  <input
+                    type="date"
+                    value={w.start_date}
+                    onChange={(e) => {
+                      const next = [...editableWeeks];
+                      next[idx] = { ...w, start_date: e.target.value };
+                      setEditableWeeks(next);
+                    }}
+                    className="sm:col-span-3 px-2 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-mono-tabular"
+                  />
+                  <input
+                    type="date"
+                    value={w.end_date}
+                    onChange={(e) => {
+                      const next = [...editableWeeks];
+                      next[idx] = { ...w, end_date: e.target.value };
+                      setEditableWeeks(next);
+                    }}
+                    className="sm:col-span-3 px-2 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-mono-tabular"
+                  />
+                  <div className="sm:col-span-2 flex items-center justify-end gap-1">
+                    <button
+                      type="button"
+                      onClick={() => moveWeek(idx, -1)}
+                      disabled={idx === 0}
+                      className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                      title="Move up"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => moveWeek(idx, 1)}
+                      disabled={idx === editableWeeks.length - 1}
+                      className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                      title="Move down"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditableWeeks((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="p-1 text-[var(--text-muted)] hover:text-red-500"
+                      title="Remove week"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+              <div className="pt-2 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={addWeekRow}
+                  className="btn-alive px-3.5 py-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Week
+                </button>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowWeeksModal(false)}
+                    className="btn-alive px-3.5 py-2 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingWeeks}
+                    className="btn-alive px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold"
+                  >
+                    {savingWeeks ? 'Saving...' : 'Save Weeks'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {selectedParticipant && (
+        <MemberProfilePopup
+          participant={selectedParticipant}
+          profileMap={profileMap}
+          seasonTasks={allComputedTasks}
+          onClose={() => setSelectedParticipant(null)}
+        />
+      )}
+    </div>
+  );
+};

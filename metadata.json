@@ -1,0 +1,6 @@
+{
+  "name": "TaskCat — FRC #451 Cat Attack",
+  "description": "Real-time robotics project management, hierarchical WBS task tracker, Chart.js analytics, and interactive Gantt planner for FRC Team #451 Cat Attack.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
