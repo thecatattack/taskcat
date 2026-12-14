@@ -197,3 +197,64 @@ export function formatTimestamp(iso: string): string {
     minute: '2-digit',
   });
 }
+
+export const WEEKDAY_LETTERS = ['U', 'M', 'T', 'W', 'R', 'F', 'S'] as const;
+
+export function getWeekdayLetter(dateStr: string): string {
+  return WEEKDAY_LETTERS[parseISODate(dateStr).getDay()];
+}
+
+export function normalizeDateList(dates: string[]): string[] {
+  const valid = dates
+    .map((d) => d.trim())
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+  return Array.from(new Set(valid)).sort();
+}
+
+export function encodeScheduledDates(dates: string[]): string {
+  const normalized = normalizeDateList(dates);
+  return normalized.length > 0 ? `days:${normalized.join(',')}` : '';
+}
+
+export function getTaskScheduledDates(
+  task: Pick<Task, 'wbs_number' | 'start_date' | 'end_date'>,
+): string[] {
+  if (task.wbs_number && task.wbs_number.startsWith('days:')) {
+    const raw = task.wbs_number.slice(5);
+    return normalizeDateList(raw ? raw.split(',') : []);
+  }
+
+  // Backward compatibility for existing range-based tasks
+  if (!task.start_date && !task.end_date) return [];
+  const startStr = task.start_date || task.end_date!;
+  const endStr = task.end_date || task.start_date!;
+  if (endStr < startStr) return [startStr];
+
+  const total = Math.min(120, Math.max(0, diffDays(startStr, endStr)));
+  const startObj = parseISODate(startStr);
+  const expanded: string[] = [];
+  for (let i = 0; i <= total; i++) {
+    expanded.push(formatISODate(addDays(startObj, i)));
+  }
+  return expanded;
+}
+
+export function formatTaskDaysSummary(
+  task: Pick<Task, 'wbs_number' | 'start_date' | 'end_date'>,
+): string {
+  const days = getTaskScheduledDates(task);
+  if (days.length === 0) return 'Unset';
+  if (days.length === 1) {
+    return `${getWeekdayLetter(days[0])} · ${formatShortDate(days[0])}`;
+  }
+  if (days.length <= 7) {
+    const letters = days.map((d) => getWeekdayLetter(d)).join(', ');
+    return `${letters} · ${formatShortDate(days[0])}–${formatShortDate(days[days.length - 1])}`;
+  }
+  return `${days.length} days · ${formatShortDate(days[0])}–${formatShortDate(days[days.length - 1])}`;
+}
+
+export function formatTaskDaysVerbose(days: string[]): string {
+  if (days.length === 0) return 'No days scheduled';
+  return days.map((d) => `${getWeekdayLetter(d)} ${formatShortDate(d)}`).join(', ');
+}

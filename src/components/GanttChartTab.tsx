@@ -19,6 +19,8 @@ import {
   diffDays,
   formatISODate,
   formatShortDate,
+  formatTaskDaysVerbose,
+  getTaskScheduledDates,
   getVisibleTasksInGroup,
   parseISODate,
 } from '../lib/wbs';
@@ -139,40 +141,66 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
     return list;
   }, [sortedGroups, computedByGroup, collapsedIds]);
 
-  // Compute bar positions for tasks & SVG dependency connectors
+  // Compute bar segments for tasks (supporting non-contiguous days) & SVG dependency connectors
   const barGeometryByTaskId = useMemo(() => {
     const map = new Map<
       string,
-      { left: number; width: number; rowIndex: number; centerY: number }
+      {
+        segments: { left: number; width: number; startIdx: number; endIdx: number }[];
+        minLeft: number;
+        maxRight: number;
+        rowIndex: number;
+        centerY: number;
+      }
     >();
     if (!timelineStart || allDays.length === 0) return map;
 
     rows.forEach((row, rowIndex) => {
       if (row.kind !== 'task') return;
       const t = row.task;
-      if (!t.start_date && !t.end_date) return;
+      const scheduled = getTaskScheduledDates(t);
+      if (scheduled.length === 0) return;
 
-      const sStr = t.start_date || t.end_date!;
-      const eStr = t.end_date || t.start_date!;
+      const indices = Array.from(
+        new Set(
+          scheduled
+            .map((d) => dayIndexByDate.get(d))
+            .filter((idx): idx is number => idx !== undefined && idx >= 0 && idx < allDays.length),
+        ),
+      ).sort((a, b) => a - b);
 
-      let startIdx = dayIndexByDate.get(sStr);
-      if (startIdx === undefined) {
-        startIdx = diffDays(timelineStart, sStr);
+      if (indices.length === 0) return;
+
+      const segments: { left: number; width: number; startIdx: number; endIdx: number }[] = [];
+      let segStart = indices[0];
+      let segEnd = indices[0];
+
+      for (let i = 1; i < indices.length; i++) {
+        if (indices[i] === segEnd + 1) {
+          segEnd = indices[i];
+        } else {
+          segments.push({
+            startIdx: segStart,
+            endIdx: segEnd,
+            left: segStart * DAY_WIDTH,
+            width: (segEnd - segStart + 1) * DAY_WIDTH,
+          });
+          segStart = indices[i];
+          segEnd = indices[i];
+        }
       }
-      let endIdx = dayIndexByDate.get(eStr);
-      if (endIdx === undefined) {
-        endIdx = diffDays(timelineStart, eStr);
-      }
+      segments.push({
+        startIdx: segStart,
+        endIdx: segEnd,
+        left: segStart * DAY_WIDTH,
+        width: (segEnd - segStart + 1) * DAY_WIDTH,
+      });
 
-      const clampedStart = Math.max(0, Math.min(allDays.length - 1, startIdx));
-      const clampedEnd = Math.max(clampedStart, Math.min(allDays.length - 1, endIdx));
-
-      if (endIdx < 0 || startIdx >= allDays.length) return;
-
-      const left = clampedStart * DAY_WIDTH;
-      const width = Math.max(DAY_WIDTH, (clampedEnd - clampedStart + 1) * DAY_WIDTH);
+      const minLeft = segments[0].left;
+      const lastSeg = segments[segments.length - 1];
+      const maxRight = lastSeg.left + lastSeg.width;
       const centerY = rowIndex * ROW_HEIGHT + ROW_HEIGHT / 2;
-      map.set(t.id, { left, width, rowIndex, centerY });
+      map.set(t.id, { segments, minLeft, maxRight, rowIndex, centerY });
     });
 
     return map;
@@ -442,9 +470,9 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                           const srcGeo = barGeometryByTaskId.get(depId);
                           if (!srcGeo) return null;
 
-                          const x1 = srcGeo.left + srcGeo.width;
+                          const x1 = srcGeo.maxRight;
                           const y1 = srcGeo.centerY;
-                          const x2 = targetGeo.left;
+                          const x2 = targetGeo.minLeft;
                           const y2 = targetGeo.centerY;
                           const dx = Math.max(24, Math.abs(x2 - x1) * 0.45);
                           const path = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
@@ -548,29 +576,36 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                         {/* Timeline Bar Area */}
                         <div className="relative h-full flex-1">
                           {geo ? (
-                            <button
-                              type="button"
-                              onClick={() => setSelectedTask(t)}
-                              style={{
-                                left: `${geo.left}px`,
-                                width: `${geo.width}px`,
-                                backgroundColor: `${row.groupColor}33`,
-                                borderColor: row.groupColor,
-                              }}
-                              className="btn-alive absolute top-1.5 bottom-1.5 rounded-md border overflow-hidden flex items-center px-2 z-10 text-left"
-                              title={`${t.computed_wbs} ${t.name} (${pct}%)`}
-                            >
-                              <span
-                                style={{ width: `${pct}%`, backgroundColor: row.groupColor }}
-                                className="absolute inset-y-0 left-0 opacity-75 pointer-events-none"
-                              />
-                              <span className="relative z-10 text-[11px] font-semibold text-white drop-shadow truncate">
-                                {t.name}
-                              </span>
-                            </button>
+                            geo.segments.map((seg, sIdx) => {
+                              const singleDay = seg.startIdx === seg.endIdx;
+                              const dayLabel = allDays[seg.startIdx]?.letter || '';
+                              return (
+                                <button
+                                  key={`${t.id}-seg-${sIdx}`}
+                                  type="button"
+                                  onClick={() => setSelectedTask(t)}
+                                  style={{
+                                    left: `${seg.left}px`,
+                                    width: `${seg.width}px`,
+                                    backgroundColor: `${row.groupColor}33`,
+                                    borderColor: row.groupColor,
+                                  }}
+                                  className="btn-alive absolute top-1.5 bottom-1.5 rounded-md border overflow-hidden flex items-center justify-center px-1 z-10 text-left"
+                                  title={`${t.computed_wbs} ${t.name} · ${formatTaskDaysVerbose(getTaskScheduledDates(t))} (${pct}%)`}
+                                >
+                                  <span
+                                    style={{ width: `${pct}%`, backgroundColor: row.groupColor }}
+                                    className="absolute inset-y-0 left-0 opacity-75 pointer-events-none"
+                                  />
+                                  <span className="relative z-10 text-[10px] font-semibold text-white drop-shadow truncate">
+                                    {singleDay ? dayLabel : t.name}
+                                  </span>
+                                </button>
+                              );
+                            })
                           ) : (
                             <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[10px] text-[var(--text-muted)] italic">
-                              No dates in range
+                              No days in range
                             </span>
                           )}
                         </div>
@@ -611,7 +646,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
             </div>
 
             <div className="pt-4 space-y-4 text-xs">
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
                   <div className="text-[var(--text-muted)] mb-0.5">Status</div>
                   <div className="font-bold font-mono-tabular">
@@ -622,16 +657,10 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                       : 'Not Started'}
                   </div>
                 </div>
-                <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-                  <div className="text-[var(--text-muted)] mb-0.5">Start Date</div>
-                  <div className="font-bold font-mono-tabular">
-                    {formatShortDate(selectedTask.start_date)}
-                  </div>
-                </div>
-                <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-                  <div className="text-[var(--text-muted)] mb-0.5">End Date</div>
-                  <div className="font-bold font-mono-tabular">
-                    {formatShortDate(selectedTask.end_date)}
+                <div className="sm:col-span-2 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+                  <div className="text-[var(--text-muted)] mb-1">Assigned Days</div>
+                  <div className="font-semibold font-mono-tabular text-[var(--text-primary)] leading-relaxed">
+                    {formatTaskDaysVerbose(getTaskScheduledDates(selectedTask))}
                   </div>
                 </div>
               </div>

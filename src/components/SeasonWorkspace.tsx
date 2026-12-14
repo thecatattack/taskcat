@@ -45,8 +45,7 @@ const COLUMN_OPTIONS: { key: ColumnKey; label: string }[] = [
   { key: 'name', label: 'Task Name' },
   { key: 'managers', label: 'Managers' },
   { key: 'assignees', label: 'Assigned To' },
-  { key: 'start_date', label: 'Start Date' },
-  { key: 'end_date', label: 'End Date' },
+  { key: 'start_date', label: 'Assigned Days' },
   { key: 'status', label: 'Status' },
   { key: 'dependencies', label: 'Dependencies' },
 ];
@@ -186,9 +185,18 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
     const current = new Set<ColumnKey>(
       season.visible_columns?.length
         ? season.visible_columns
-        : ['wbs', 'name', 'managers', 'assignees', 'start_date', 'end_date', 'status', 'dependencies'],
+        : ['wbs', 'name', 'managers', 'assignees', 'start_date', 'status', 'dependencies'],
     );
-    if (current.has(col)) {
+    if (col === 'start_date') {
+      const hasDays = current.has('start_date') || current.has('end_date');
+      if (hasDays) {
+        if (current.size <= 1) return;
+        current.delete('start_date');
+        current.delete('end_date');
+      } else {
+        current.add('start_date');
+      }
+    } else if (current.has(col)) {
       if (current.size <= 1) return; // Keep at least 1 column visible
       current.delete(col);
     } else {
@@ -339,6 +347,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
         <TaskChartTab
           season={season}
           groups={groups}
+          weeks={weeks}
           computedByGroup={computedByGroup}
           allComputedTasks={allComputedTasks}
           profiles={profiles}
@@ -445,7 +454,11 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
             </p>
             <div className="space-y-2">
               {COLUMN_OPTIONS.map((col) => {
-                const checked = (season.visible_columns || []).includes(col.key);
+                const checked =
+                  col.key === 'start_date'
+                    ? (season.visible_columns || []).includes('start_date') ||
+                      (season.visible_columns || []).includes('end_date')
+                    : (season.visible_columns || []).includes(col.key);
                 return (
                   <label
                     key={col.key}

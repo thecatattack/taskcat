@@ -12,11 +12,17 @@ import {
   X,
 } from 'lucide-react';
 import { getSupabaseClient } from '../lib/supabase';
-import { formatShortDate, getVisibleTasksInGroup } from '../lib/wbs';
+import {
+  formatTaskDaysSummary,
+  formatTaskDaysVerbose,
+  getTaskScheduledDates,
+  getVisibleTasksInGroup,
+} from '../lib/wbs';
 import type {
   ActivityLog,
   ColumnKey,
   ComputedTask,
+  GanttWeek,
   ParticipantRef,
   Profile,
   Season,
@@ -34,6 +40,7 @@ import {
 interface TaskChartTabProps {
   season: Season;
   groups: TaskGroup[];
+  weeks: GanttWeek[];
   computedByGroup: Map<string, ComputedTask[]>;
   allComputedTasks: ComputedTask[];
   profiles: Profile[];
@@ -48,6 +55,7 @@ const COLOR_PRESETS = ['#DC2626', '#EA580C', '#D97706', '#16A34A', '#2563EB', '#
 export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   season,
   groups,
+  weeks,
   computedByGroup,
   allComputedTasks,
   profiles,
@@ -210,6 +218,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
           season_id: season.id,
           group_id: payload.group_id,
           parent_task_id: payload.parent_task_id,
+          wbs_number: payload.wbs_number,
           name: payload.name,
           notes: payload.notes,
           managers: payload.managers,
@@ -235,6 +244,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
         .from('tasks')
         .update({
           group_id: payload.group_id,
+          wbs_number: payload.wbs_number,
           name: payload.name,
           notes: payload.notes,
           managers: payload.managers,
@@ -402,8 +412,9 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                           {visibleCols.has('name') && <th className="py-2.5 px-3">Task Name</th>}
                           {visibleCols.has('managers') && <th className="py-2.5 px-3">Managers</th>}
                           {visibleCols.has('assignees') && <th className="py-2.5 px-3">Assigned To</th>}
-                          {visibleCols.has('start_date') && <th className="py-2.5 px-3">Start</th>}
-                          {visibleCols.has('end_date') && <th className="py-2.5 px-3">End</th>}
+                          {(visibleCols.has('start_date') || visibleCols.has('end_date')) && (
+                            <th className="py-2.5 px-3">Assigned Days</th>
+                          )}
                           {visibleCols.has('status') && <th className="py-2.5 px-3">Status</th>}
                           {visibleCols.has('dependencies') && (
                             <th className="py-2.5 px-3">Dependencies</th>
@@ -474,15 +485,12 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                 </td>
                               )}
 
-                              {visibleCols.has('start_date') && (
-                                <td className="py-2.5 px-3 font-mono-tabular text-[var(--text-secondary)] whitespace-nowrap">
-                                  {formatShortDate(task.start_date)}
-                                </td>
-                              )}
-
-                              {visibleCols.has('end_date') && (
-                                <td className="py-2.5 px-3 font-mono-tabular text-[var(--text-secondary)] whitespace-nowrap">
-                                  {formatShortDate(task.end_date)}
+                              {(visibleCols.has('start_date') || visibleCols.has('end_date')) && (
+                                <td
+                                  className="py-2.5 px-3 font-mono-tabular text-[var(--text-secondary)] whitespace-nowrap"
+                                  title={formatTaskDaysVerbose(getTaskScheduledDates(task))}
+                                >
+                                  {formatTaskDaysSummary(task)}
                                 </td>
                               )}
 
@@ -685,6 +693,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
           defaultGroupId={taskModal.groupId}
           defaultParentTaskId={taskModal.parentId || null}
           groups={sortedGroups}
+          weeks={weeks}
           allSeasonTasks={allComputedTasks}
           currentUser={currentUser}
           profiles={profiles}

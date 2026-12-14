@@ -1,11 +1,31 @@
-import React, { useRef, useState } from 'react';
-import { Calendar, X } from 'lucide-react';
-import type { ComputedTask, ParticipantRef, Profile, TaskGroup, TaskStatus } from '../types/taskcat';
+import React, { useMemo, useState } from 'react';
+import { Calendar, Plus, X } from 'lucide-react';
+import {
+  addDays,
+  diffDays,
+  encodeScheduledDates,
+  formatISODate,
+  formatShortDate,
+  formatTaskDaysVerbose,
+  getTaskScheduledDates,
+  getWeekdayLetter,
+  normalizeDateList,
+  parseISODate,
+} from '../lib/wbs';
+import type {
+  ComputedTask,
+  GanttWeek,
+  ParticipantRef,
+  Profile,
+  TaskGroup,
+  TaskStatus,
+} from '../types/taskcat';
 import { ParticipantPicker } from './ParticipantPicker';
 
 export interface TaskFormPayload {
   group_id: string;
   parent_task_id: string | null;
+  wbs_number: string;
   name: string;
   notes: string;
   managers: ParticipantRef[];
@@ -23,6 +43,7 @@ interface TaskFormModalProps {
   defaultGroupId: string;
   defaultParentTaskId?: string | null;
   groups: TaskGroup[];
+  weeks?: GanttWeek[];
   allSeasonTasks: ComputedTask[];
   currentUser: Profile;
   profiles: Profile[];
@@ -36,6 +57,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   defaultGroupId,
   defaultParentTaskId = null,
   groups,
+  weeks = [],
   allSeasonTasks,
   currentUser,
   profiles,
@@ -47,8 +69,10 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   const [notes, setNotes] = useState(initialTask?.notes || '');
   const [managers, setManagers] = useState<ParticipantRef[]>(initialTask?.managers || []);
   const [assignees, setAssignees] = useState<ParticipantRef[]>(initialTask?.assignees || []);
-  const [startDate, setStartDate] = useState(initialTask?.start_date || '');
-  const [endDate, setEndDate] = useState(initialTask?.end_date || '');
+  const [selectedDates, setSelectedDates] = useState<string[]>(() =>
+    initialTask ? getTaskScheduledDates(initialTask) : [],
+  );
+  const [customDate, setCustomDate] = useState('');
   const [status, setStatus] = useState<TaskStatus>(initialTask?.status || 'not_started');
   const [progress, setProgress] = useState<number>(
     initialTask?.status === 'done'
@@ -61,20 +85,67 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  const startRef = useRef<HTMLInputElement | null>(null);
-  const endRef = useRef<HTMLInputElement | null>(null);
+  const sortedWeeks = useMemo(
+    () => [...weeks].sort((a, b) => a.sort_order - b.sort_order),
+    [weeks],
+  );
 
-  const openPicker = (ref: React.RefObject<HTMLInputElement | null>) => {
-    const el = ref.current;
-    if (!el) return;
-    el.focus();
-    if ('showPicker' in el && typeof el.showPicker === 'function') {
-      try {
-        el.showPicker();
-      } catch {
-        // Fallback already focused
+  const weekRows = useMemo(() => {
+    return sortedWeeks.map((week) => {
+      const span = Math.max(1, Math.min(31, diffDays(week.start_date, week.end_date) + 1));
+      const startObj = parseISODate(week.start_date);
+      const days: { dateStr: string; letter: string; dayNum: number }[] = [];
+      for (let i = 0; i < span; i++) {
+        const d = addDays(startObj, i);
+        const dateStr = formatISODate(d);
+        days.push({
+          dateStr,
+          letter: getWeekdayLetter(dateStr),
+          dayNum: d.getDate(),
+        });
       }
+      return { week, days };
+    });
+  }, [sortedWeeks]);
+
+  const weekDateSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const row of weekRows) {
+      for (const d of row.days) set.add(d.dateStr);
     }
+    return set;
+  }, [weekRows]);
+
+  const selectedSet = useMemo(() => new Set(selectedDates), [selectedDates]);
+
+  const extraCustomDates = useMemo(
+    () => selectedDates.filter((d) => !weekDateSet.has(d)),
+    [selectedDates, weekDateSet],
+  );
+
+  const toggleDate = (dateStr: string) => {
+    setSelectedDates((prev) =>
+      prev.includes(dateStr)
+        ? prev.filter((d) => d !== dateStr)
+        : normalizeDateList([...prev, dateStr]),
+    );
+  };
+
+  const toggleWholeWeek = (weekDays: { dateStr: string }[]) => {
+    const allSelected = weekDays.every((d) => selectedSet.has(d.dateStr));
+    const weekStrs = weekDays.map((d) => d.dateStr);
+    if (allSelected) {
+      const removeSet = new Set(weekStrs);
+      setSelectedDates((prev) => prev.filter((d) => !removeSet.has(d)));
+    } else {
+      setSelectedDates((prev) => normalizeDateList([...prev, ...weekStrs]));
+    }
+  };
+
+  const addCustomDate = () => {
+    if (!customDate) return;
+    setSelectedDates((prev) => normalizeDateList([...prev, customDate]));
+    setCustomDate('');
   };
 
   const handleStatusChange = (next: TaskStatus) => {
@@ -97,22 +168,23 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
       setError('Task name is required.');
       return;
     }
-    if (startDate && endDate && endDate < startDate) {
-      setError('End date cannot be earlier than start date.');
-      return;
-    }
+
+    const sortedDates = normalizeDateList(selectedDates);
+    const firstDate = sortedDates[0] || null;
+    const lastDate = sortedDates[sortedDates.length - 1] || null;
 
     setSaving(true);
     try {
       await onSave({
         group_id: groupId,
         parent_task_id: mode === 'edit' ? initialTask?.parent_task_id || null : defaultParentTaskId,
+        wbs_number: encodeScheduledDates(sortedDates),
         name: name.trim(),
         notes: notes.trim(),
         managers,
         assignees,
-        start_date: startDate || null,
-        end_date: endDate || null,
+        start_date: firstDate,
+        end_date: lastDate,
         status,
         progress_percent:
           status === 'done' ? 100 : status === 'not_started' ? 0 : Math.min(99, Math.max(1, progress)),
@@ -194,53 +266,131 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
             </div>
           </div>
 
-          {/* Dates with Calendar Icon Buttons */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-                Start Date
-              </label>
-              <div className="flex items-center gap-1.5">
-                <input
-                  ref={startRef}
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="flex-1 px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm font-mono-tabular focus:outline-none focus:border-red-500"
-                />
+          {/* Individual Day Selection */}
+          <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-red-500" />
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                  Assigned Days
+                </span>
+                <span className="text-[11px] font-mono-tabular text-[var(--text-muted)]">
+                  · {selectedDates.length} {selectedDates.length === 1 ? 'day' : 'days'} selected
+                </span>
+              </div>
+              {selectedDates.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => openPicker(startRef)}
-                  className="btn-alive p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-red-500 text-red-500"
-                  title="Pick start date"
+                  onClick={() => setSelectedDates([])}
+                  className="text-xs font-semibold text-red-500 hover:underline"
                 >
-                  <Calendar className="w-4 h-4" />
+                  Clear all
                 </button>
-              </div>
+              )}
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-                End Date
-              </label>
-              <div className="flex items-center gap-1.5">
-                <input
-                  ref={endRef}
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="flex-1 px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm font-mono-tabular focus:outline-none focus:border-red-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => openPicker(endRef)}
-                  className="btn-alive p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-red-500 text-red-500"
-                  title="Pick end date"
-                >
-                  <Calendar className="w-4 h-4" />
-                </button>
+            {weekRows.length > 0 && (
+              <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                {weekRows.map(({ week, days }) => {
+                  const allSelected = days.every((d) => selectedSet.has(d.dateStr));
+                  return (
+                    <div
+                      key={week.id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]"
+                    >
+                      <div className="min-w-0 sm:w-40 shrink-0">
+                        <div className="text-xs font-semibold truncate">{week.label}</div>
+                        <div className="text-[10px] font-mono-tabular text-[var(--text-muted)]">
+                          {formatShortDate(week.start_date)} – {formatShortDate(week.end_date)}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 flex-wrap flex-1">
+                        {days.map((d) => {
+                          const active = selectedSet.has(d.dateStr);
+                          return (
+                            <button
+                              key={d.dateStr}
+                              type="button"
+                              onClick={() => toggleDate(d.dateStr)}
+                              title={`${d.letter} · ${formatShortDate(d.dateStr)} (${d.dateStr})`}
+                              className={`btn-alive w-8 h-9 rounded-lg border flex flex-col items-center justify-center leading-none transition-colors ${
+                                active
+                                  ? 'bg-red-600 text-white border-red-600 shadow-sm'
+                                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:border-red-500'
+                              }`}
+                            >
+                              <span className="text-[10px] font-bold">{d.letter}</span>
+                              <span className="text-[9px] font-mono-tabular opacity-80 mt-0.5">
+                                {d.dayNum}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => toggleWholeWeek(days)}
+                        className={`btn-alive px-2 py-1 rounded-lg border text-[10px] font-semibold shrink-0 self-start sm:self-center ${
+                          allSelected
+                            ? 'bg-red-600/15 border-red-500 text-red-500'
+                            : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {allSelected ? 'None' : 'All'}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
+            )}
+
+            {/* Extra / Custom Date Input */}
+            <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border-hairline)]">
+              <span className="text-[11px] text-[var(--text-muted)]">Custom date:</span>
+              <input
+                type="date"
+                value={customDate}
+                onChange={(e) => setCustomDate(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-mono-tabular focus:outline-none focus:border-red-500"
+              />
+              <button
+                type="button"
+                onClick={addCustomDate}
+                disabled={!customDate}
+                className="btn-alive px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-red-500 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-45"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Day
+              </button>
             </div>
+
+            {extraCustomDates.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-[11px] text-[var(--text-muted)]">Extra dates:</span>
+                {extraCustomDates.map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => toggleDate(d)}
+                    className="btn-alive px-2 py-0.5 rounded-lg bg-red-600 text-white text-[11px] font-mono-tabular inline-flex items-center gap-1"
+                    title="Click to remove"
+                  >
+                    <span>
+                      {getWeekdayLetter(d)} {formatShortDate(d)}
+                    </span>
+                    <X className="w-3 h-3" />
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <p className="text-[11px] text-[var(--text-muted)] font-mono-tabular">
+              {selectedDates.length > 0
+                ? formatTaskDaysVerbose(selectedDates)
+                : 'Select any individual days (e.g. M, T, R, S) above.'}
+            </p>
           </div>
 
           {/* Status & Percent */}

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { History, MessageSquare, StickyNote, X } from 'lucide-react';
-import { formatShortDate, formatTimestamp } from '../lib/wbs';
+import { formatTaskDaysSummary, formatTimestamp } from '../lib/wbs';
 import type {
   ActivityLog,
   ComputedTask,
@@ -278,7 +278,7 @@ export const MemberProfilePopup: React.FC<{
                         </div>
                         <span className="text-[11px] text-[var(--text-muted)] shrink-0 font-mono-tabular">
                           {isMgr && isAss ? 'Mgr & Assignee' : isMgr ? 'Manager' : 'Assignee'} ·{' '}
-                          {formatShortDate(t.end_date)}
+                          {formatTaskDaysSummary(t)}
                         </span>
                       </div>
                     );

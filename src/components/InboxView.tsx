@@ -271,7 +271,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
     () =>
       activeSeasonTasks.map((t) => ({
         ...t,
-        computed_wbs: t.wbs_number || '',
+        computed_wbs: '',
         depth: 0,
         has_children: false,
       })),
