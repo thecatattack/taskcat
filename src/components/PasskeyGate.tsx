@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowRight, KeyRound, ShieldCheck } from 'lucide-react';
+import { ArrowRight, KeyRound } from 'lucide-react';
 import { getSupabaseClient } from '../lib/supabase';
+import { TaskCatLogo } from './TaskCatLogo';
 
 interface PasskeyGateProps {
   onVerified: () => void;
@@ -51,9 +52,7 @@ export const PasskeyGate: React.FC<PasskeyGateProps> = ({ onVerified }) => {
     <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center px-4 py-12">
       <div className="w-full max-w-md surface-card rounded-2xl p-8 animate-modal-pop">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-11 h-11 rounded-xl bg-red-600/15 border border-red-600/30 flex items-center justify-center text-red-500">
-            <ShieldCheck className="w-6 h-6" />
-          </div>
+          <TaskCatLogo className="w-11 h-11 shrink-0" />
           <div>
             <h1 className="text-xl font-bold tracking-tight">FRC #451 Team Gate</h1>
             <p className="text-xs text-[var(--text-muted)]">

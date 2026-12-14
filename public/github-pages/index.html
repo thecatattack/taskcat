@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Crect x='2' y='2' width='60' height='60' rx='14' fill='%230B0B0D' stroke='%2327272F' stroke-width='2'/%3E%3Cpath d='M15 11L26 19H38L49 11L52 24V43C52 47.97 47.97 52 43 52H21C16.03 52 12 47.97 12 43V24L15 11Z' fill='%23DC2626'/%3E%3Cpath d='M21 31.5L27.5 38L42 23.5' stroke='%23FFFFFF' stroke-width='4.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Crect x='21' y='43' width='22' height='3.5' rx='1.75' fill='%23FFFFFF' fill-opacity='0.92'/%3E%3C/svg%3E" />
     <title>TaskCat — FRC #451 Cat Attack</title>
     <meta
       name="description"
@@ -263,8 +264,9 @@
 
       function defaultWeeks(seasonId) {
         const now = new Date();
-        const jan4 = new Date(now.getFullYear(), 0, 4);
-        const start = new Date(jan4.getFullYear(), jan4.getMonth(), jan4.getDate() - jan4.getDay());
+        const jan3 = new Date(now.getFullYear(), 0, 3);
+        const offsetToSat = (6 - jan3.getDay() + 7) % 7;
+        const start = new Date(jan3.getFullYear(), jan3.getMonth(), jan3.getDate() + offsetToSat);
         const labels = [
           'Build Week 1','Build Week 2','Build Week 3','Build Week 4','Build Week 5','Build Week 6','Build Week 7',
           'Comp Week 0','Comp Week 1','Comp Week 2','Comp Week 3','Comp Week 4','Comp Week 5','Comp Week 6','Comp Week 7'
@@ -295,8 +297,13 @@
 
         const headerHtml = `
           <header class="sticky top-0 z-40 h-16 px-4 sm:px-6 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/90 backdrop-blur flex items-center justify-between gap-6">
-            <a href="#/home" class="font-display text-lg font-extrabold tracking-tight flex items-center gap-2 whitespace-nowrap">
-              <span class="w-3 h-3 rotate-45 bg-red-600 inline-block"></span>
+            <a href="#/home" class="font-display text-lg font-extrabold tracking-tight flex items-center gap-2.5 whitespace-nowrap">
+              <svg class="w-7 h-7 shrink-0" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <rect x="2" y="2" width="60" height="60" rx="14" fill="#0B0B0D" stroke="#27272F" stroke-width="2"/>
+                <path d="M15 11L26 19H38L49 11L52 24V43C52 47.97 47.97 52 43 52H21C16.03 52 12 47.97 12 43V24L15 11Z" fill="#DC2626"/>
+                <path d="M21 31.5L27.5 38L42 23.5" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+                <rect x="21" y="43" width="22" height="3.5" rx="1.75" fill="#FFFFFF" fill-opacity="0.92"/>
+              </svg>
               <span>TaskCat</span>
             </a>
             <nav class="hidden md:flex items-center gap-6 text-sm font-medium text-[var(--text-secondary)]">

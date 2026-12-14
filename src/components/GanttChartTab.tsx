@@ -77,18 +77,19 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
 
   // Build day columns across all configured weeks
   const { weekColumns, allDays, timelineStart } = useMemo(() => {
-    const cols: { week: GanttWeek; days: { dateStr: string; letter: string }[] }[] = [];
-    const daysList: { dateStr: string; letter: string }[] = [];
+    const cols: { week: GanttWeek; days: { dateStr: string; letter: string; isWeekEnd: boolean }[] }[] = [];
+    const daysList: { dateStr: string; letter: string; isWeekEnd: boolean }[] = [];
 
     for (const w of sortedWeeks) {
       const span = Math.max(1, Math.min(31, diffDays(w.start_date, w.end_date) + 1));
-      const wDays: { dateStr: string; letter: string }[] = [];
+      const wDays: { dateStr: string; letter: string; isWeekEnd: boolean }[] = [];
       const startObj = parseISODate(w.start_date);
       for (let i = 0; i < span; i++) {
         const d = addDays(startObj, i);
         const info = {
           dateStr: formatISODate(d),
           letter: DAY_LETTERS[d.getDay()],
+          isWeekEnd: i === span - 1,
         };
         wDays.push(info);
         daysList.push(info);
@@ -354,7 +355,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                         key={d.dateStr + i}
                         style={{ width: `${DAY_WIDTH}px` }}
                         className={`h-full border-r ${
-                          d.letter === 'S'
+                          d.isWeekEnd
                             ? 'border-[var(--border-hairline)]'
                             : 'border-[var(--border-hairline)]/30'
                         }`}

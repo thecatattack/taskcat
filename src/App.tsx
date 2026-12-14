@@ -8,6 +8,7 @@ import { HomeSeasons } from './components/HomeSeasons';
 import { PasskeyGate } from './components/PasskeyGate';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import { SeasonWorkspace, type SeasonTabId } from './components/SeasonWorkspace';
+import { TaskCatLogo } from './components/TaskCatLogo';
 import { getSupabaseClient } from './lib/supabase';
 import type { ColorMode, Profile, Season, ThemePreset } from './types/taskcat';
 
@@ -209,9 +210,9 @@ export default function App() {
         {/* Zone 1: Single-line Brand Wordmark */}
         <a
           href="#/home"
-          className="text-lg font-extrabold tracking-tight whitespace-nowrap shrink-0 flex items-center gap-2"
+          className="text-lg font-extrabold tracking-tight whitespace-nowrap shrink-0 flex items-center gap-2.5"
         >
-          <span className="w-3 h-3 rotate-45 bg-red-600 inline-block" aria-hidden="true" />
+          <TaskCatLogo className="w-7 h-7 shrink-0" />
           <span>TaskCat</span>
         </a>
 

@@ -76,11 +76,11 @@ export function getVisibleTasksInGroup(
   return visible;
 }
 
-export function createDefaultGanttWeeks(seasonId: string, kickoffSunday?: string): Omit<GanttWeek, 'id' | 'created_at'>[] {
-  // Default to the Sunday of the current/next January kickoff week
-  const baseDate = kickoffSunday
-    ? parseISODate(kickoffSunday)
-    : getDefaultKickoffSunday();
+export function createDefaultGanttWeeks(seasonId: string, kickoffStartDate?: string): Omit<GanttWeek, 'id' | 'created_at'>[] {
+  // Default to Kickoff Saturday, while allowing any chosen start day
+  const baseDate = kickoffStartDate
+    ? parseISODate(kickoffStartDate)
+    : getDefaultKickoffSaturday();
 
   const labels = [
     'Build Week 1',
@@ -113,12 +113,12 @@ export function createDefaultGanttWeeks(seasonId: string, kickoffSunday?: string
   });
 }
 
-function getDefaultKickoffSunday(): Date {
+function getDefaultKickoffSaturday(): Date {
   const now = new Date();
   const year = now.getFullYear();
-  const jan4 = new Date(year, 0, 4);
-  const day = jan4.getDay();
-  return addDays(jan4, -day);
+  const jan3 = new Date(year, 0, 3);
+  const offsetToSat = (6 - jan3.getDay() + 7) % 7;
+  return addDays(jan3, offsetToSat);
 }
 
 export function parseISODate(dateStr: string): Date {

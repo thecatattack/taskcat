@@ -208,7 +208,7 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                  Build Week 1 Start Sunday (Optional)
+                  Build Week 1 Start Date (Optional)
                 </label>
                 <input
                   type="date"
@@ -217,7 +217,7 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm font-mono-tabular focus:outline-none focus:border-red-500"
                 />
                 <p className="text-[11px] text-[var(--text-muted)] mt-1">
-                  Automatically populates Build Weeks 1–7 and Comp Weeks 0–7 (editable anytime).
+                  Defaults to Kickoff Saturday and populates Build Weeks 1–7 and Comp Weeks 0–7 (any start day allowed, editable anytime).
                 </p>
               </div>
 
