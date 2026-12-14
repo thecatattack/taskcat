@@ -26,10 +26,10 @@ export function toMentionHandle(name: string): string {
 
 export function buildMentionCandidates(
   profiles: Profile[],
-  tasks: Array<ComputedTask | Task> = [],
+  _tasks: Array<ComputedTask | Task> = [],
 ): MentionCandidate[] {
+  void _tasks;
   const candidates: MentionCandidate[] = [];
-  const seenIds = new Set<string>();
   const usedHandles = new Set<string>(['everyone', 'all']);
 
   const activeProfiles = [...profiles]
@@ -37,7 +37,6 @@ export function buildMentionCandidates(
     .sort((a, b) => a.display_name.localeCompare(b.display_name));
 
   for (const p of activeProfiles) {
-    seenIds.add(p.id);
     let handle = toMentionHandle(p.display_name);
     if (usedHandles.has(handle.toLowerCase()) && p.email) {
       const emailPrefix = toMentionHandle(p.email.split('@')[0] || '');
@@ -54,24 +53,6 @@ export function buildMentionCandidates(
       email: p.email,
       isManual: false,
     });
-  }
-
-  // Include manually typed teammates from tasks so anyone on a task can be @tagged
-  for (const t of tasks) {
-    for (const part of [...(t.managers || []), ...(t.assignees || [])]) {
-      if (!part.is_manual || seenIds.has(part.id)) continue;
-      seenIds.add(part.id);
-      const handle = toMentionHandle(part.name);
-      if (usedHandles.has(handle.toLowerCase())) continue;
-      usedHandles.add(handle.toLowerCase());
-      candidates.push({
-        id: part.id,
-        displayName: part.name,
-        handle,
-        avatarUrl: part.avatar_url,
-        isManual: true,
-      });
-    }
   }
 
   candidates.push({
@@ -188,6 +169,9 @@ export function parseMessageSegments(
 
   const findCandidate = (token: string): MentionCandidate | undefined => {
     const lower = token.toLowerCase();
+    if (lower === 'all') {
+      return candidates.find((c) => c.isEveryone);
+    }
     return candidates.find((c) => {
       if (c.handle.toLowerCase() === lower) return true;
       const compact = c.displayName.replace(/\s+/g, '').toLowerCase();
@@ -215,12 +199,19 @@ export function parseMessageSegments(
     }
 
     const candidate = findCandidate(cleanBody);
-    segments.push({
-      type: 'mention',
-      value: `@${cleanBody}`,
-      token: cleanBody,
-      candidate,
-    });
+    if (candidate) {
+      segments.push({
+        type: 'mention',
+        value: `@${cleanBody}`,
+        token: cleanBody,
+        candidate,
+      });
+    } else {
+      segments.push({
+        type: 'text',
+        value: `@${cleanBody}`,
+      });
+    }
 
     if (trailingPunct) {
       segments.push({ type: 'text', value: trailingPunct });

@@ -30,7 +30,6 @@ export const TaskChatThread: React.FC<TaskChatThreadProps> = ({
   task,
   currentUser,
   profiles = [],
-  allSeasonTasks = [],
   onSelectCandidateProfile,
   onMessageSent,
 }) => {
@@ -45,10 +44,7 @@ export const TaskChatThread: React.FC<TaskChatThreadProps> = ({
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const candidates = useMemo(
-    () => buildMentionCandidates(profiles, allSeasonTasks.length > 0 ? allSeasonTasks : [task as Task]),
-    [profiles, allSeasonTasks, task],
-  );
+  const candidates = useMemo(() => buildMentionCandidates(profiles), [profiles]);
 
   const activeQuery = useMemo(() => findMentionQuery(text, cursorPos), [text, cursorPos]);
 
@@ -410,7 +406,7 @@ export const TaskChatThread: React.FC<TaskChatThreadProps> = ({
             onClick={(e) => setCursorPos((e.target as HTMLInputElement).selectionStart ?? text.length)}
             onKeyUp={(e) => setCursorPos((e.target as HTMLInputElement).selectionStart ?? text.length)}
             onKeyDown={handleInputKeyDown}
-            placeholder="Message... type @username to tag anyone"
+            placeholder="Message... type @username to tag a member"
             className="flex-1 min-w-0 px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm focus:outline-none focus:border-red-500"
           />
           <button
