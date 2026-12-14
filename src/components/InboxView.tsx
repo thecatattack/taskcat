@@ -8,6 +8,7 @@ import {
   Layers,
   MessageSquare,
   Search,
+  Users,
 } from 'lucide-react';
 import {
   CHAT_READ_EVENT,
@@ -19,7 +20,11 @@ import {
   markTaskChatRead,
   type ChatReadState,
 } from '../lib/mentions';
-import { getMatchingTaskSubteams, getTaskSubteams } from '../lib/subteams';
+import {
+  getMatchingTaskSubteams,
+  getTaskSubteams,
+  isTaskAssignedToFullTeam,
+} from '../lib/subteams';
 import { getSupabaseClient } from '../lib/supabase';
 import { formatTimestamp } from '../lib/wbs';
 import type {
@@ -47,6 +52,7 @@ interface ThreadSummary {
   unreadMentionCount: number;
   isMyTask: boolean;
   hasMentionForMe: boolean;
+  isFullTeam: boolean;
   matchingSubteams: string[];
   allSubteams: string[];
 }
@@ -170,10 +176,12 @@ export const InboxView: React.FC<InboxViewProps> = ({
       const isAssignedOrMgr =
         (task.managers || []).some((m) => m.id === currentUser.id) ||
         (task.assignees || []).some((a) => a.id === currentUser.id);
+      const isFullTeam = isTaskAssignedToFullTeam(task);
       const matchingSubteams = getMatchingTaskSubteams(task, userSubteams);
       const allSubteams = getTaskSubteams(task);
       const hasParticipated = sortedDesc.some((m) => m.user_id === currentUser.id);
-      const isMyTask = isAssignedOrMgr || hasParticipated || matchingSubteams.length > 0;
+      const isMyTask =
+        isAssignedOrMgr || hasParticipated || isFullTeam || matchingSubteams.length > 0;
 
       let latestMentionMessage: TaskChatMessage | null = null;
       let unreadCount = 0;
@@ -209,6 +217,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
         unreadMentionCount,
         isMyTask,
         hasMentionForMe,
+        isFullTeam,
         matchingSubteams,
         allSubteams,
       });
@@ -230,6 +239,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
         const taskMatch =
           th.task.name.toLowerCase().includes(q) ||
           th.seasonName.toLowerCase().includes(q) ||
+          (th.isFullTeam && 'full team'.includes(q)) ||
           th.allSubteams.some((s) => s.toLowerCase().includes(q));
         const msgMatch = th.messages.some(
           (m) =>
@@ -468,6 +478,15 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)] mt-0.5">
                           <span className="truncate">{th.seasonName}</span>
+                          {th.isFullTeam && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-[var(--text-primary)] font-semibold inline-flex items-center gap-0.5 shrink-0">
+                                <Users className="w-3 h-3 text-red-500" />
+                                Full Team
+                              </span>
+                            </>
+                          )}
                           {th.matchingSubteams.length > 0 && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -543,6 +562,15 @@ export const InboxView: React.FC<InboxViewProps> = ({
                             ? `In Progress (${activeThread.task.progress_percent}%)`
                             : 'Not Started'}
                         </span>
+                        {activeThread.isFullTeam && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1 text-[var(--text-primary)] font-semibold">
+                              <Users className="w-3 h-3 text-red-500" />
+                              Full Team
+                            </span>
+                          </>
+                        )}
                         {activeThread.allSubteams.length > 0 && (
                           <>
                             <span aria-hidden="true">·</span>

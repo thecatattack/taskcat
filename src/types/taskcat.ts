@@ -19,7 +19,7 @@ export interface ParticipantRef {
   name: string;
   avatar_url?: string | null;
   is_manual: boolean;
-  kind?: 'member' | 'manual' | 'subteam';
+  kind?: 'member' | 'manual' | 'subteam' | 'full_team';
 }
 
 export interface Profile {

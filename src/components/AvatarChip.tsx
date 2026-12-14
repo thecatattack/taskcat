@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { isSubteamParticipant } from '../lib/subteams';
+import { isFullTeamRef, isSubteamParticipant } from '../lib/subteams';
 import { getAvatarColor, getInitials } from '../lib/wbs';
 import type { ParticipantRef, Profile } from '../types/taskcat';
 
@@ -86,7 +86,9 @@ export const AvatarStack: React.FC<AvatarStackProps> = ({
   maxVisible = 4,
   onSelectParticipant,
 }) => {
-  const memberParticipants = (participants || []).filter((p) => !isSubteamParticipant(p));
+  const memberParticipants = (participants || []).filter(
+    (p) => !isSubteamParticipant(p) && !isFullTeamRef(p),
+  );
   if (memberParticipants.length === 0) {
     return <span className="text-xs text-[var(--text-muted)]">Unassigned</span>;
   }

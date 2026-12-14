@@ -23,6 +23,8 @@ import {
 import {
   DEFAULT_SUBTEAMS,
   SUBTEAM_MIGRATION_SQL,
+  isFullTeamName,
+  isFullTeamRef,
   isSubteamParticipant,
   normalizeSubteamList,
 } from '../lib/subteams';
@@ -128,7 +130,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     for (const t of adminTasks) {
       const sName = seasonNameMap.get(t.season_id) || 'Season';
       for (const part of [...(t.managers || []), ...(t.assignees || [])]) {
-        if (!part.is_manual || isSubteamParticipant(part)) continue;
+        if (!part.is_manual || isSubteamParticipant(part) || isFullTeamRef(part)) continue;
         const existing = byId.get(part.id);
         if (existing) {
           existing.taskIds.add(t.id);
@@ -219,6 +221,11 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     e.preventDefault();
     const clean = newSubteamName.trim().replace(/\s+/g, ' ');
     if (!clean) return;
+    if (isFullTeamName(clean)) {
+      setError('"Full Team" already applies to everyone in the season and is not a separate sub-team.');
+      return;
+    }
+    setError('');
     const merged = normalizeSubteamList([...draftSubteams, clean]);
     setDraftSubteams(merged);
     setNewSubteamName('');

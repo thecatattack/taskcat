@@ -11,7 +11,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { getTaskMemberAssignees, getTaskSubteams } from '../lib/subteams';
+import {
+  getTaskMemberAssignees,
+  getTaskSubteams,
+  isTaskAssignedToFullTeam,
+} from '../lib/subteams';
 import { getSupabaseClient } from '../lib/supabase';
 import {
   formatTaskDaysSummary,
@@ -477,9 +481,10 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                               {visibleCols.has('assignees') && (
                                 <td className="py-2.5 px-3">
                                   {(() => {
+                                    const fullTeam = isTaskAssignedToFullTeam(task);
                                     const subteams = getTaskSubteams(task);
                                     const members = getTaskMemberAssignees(task);
-                                    if (subteams.length === 0 && members.length === 0) {
+                                    if (!fullTeam && subteams.length === 0 && members.length === 0) {
                                       return (
                                         <span className="text-xs text-[var(--text-muted)]">
                                           Unassigned
@@ -488,6 +493,11 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                     }
                                     return (
                                       <div className="flex flex-col gap-1">
+                                        {fullTeam && (
+                                          <span className="text-[11px] font-bold text-[var(--text-primary)]">
+                                            Full Team
+                                          </span>
+                                        )}
                                         {subteams.length > 0 && (
                                           <span className="text-[11px] font-semibold text-red-500">
                                             {subteams.join(' · ')}

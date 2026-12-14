@@ -53,9 +53,21 @@ CREATE TABLE IF NOT EXISTS public.team_settings (
 INSERT INTO public.team_settings (key, value)
 VALUES (
   'subteams',
-  '["Full Team","Leads","CAD","Fabrication","Mechanisms","Wiring","Controls","Business","Media","Outreach"]'::jsonb
+  '["Leads","CAD","Fabrication","Mechanisms","Wiring","Controls","Business","Media","Outreach"]'::jsonb
 )
 ON CONFLICT (key) DO NOTHING;
+
+UPDATE public.team_settings
+SET value = COALESCE(
+  (
+    SELECT jsonb_agg(elem)
+    FROM jsonb_array_elements(value) AS elem
+    WHERE LOWER(TRIM(elem #>> '{}')) <> 'full team'
+  ),
+  '[]'::jsonb
+),
+updated_at = NOW()
+WHERE key = 'subteams';
 
 CREATE TABLE IF NOT EXISTS public.seasons (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { getTaskSubteams } from '../lib/subteams';
+import { getTaskSubteams, isTaskAssignedToFullTeam } from '../lib/subteams';
 import { getSupabaseClient } from '../lib/supabase';
 import {
   addDays,
@@ -589,12 +589,21 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <div className="text-[var(--text-muted)] font-semibold mb-1.5">Sub-Teams</div>
-                  <p className="font-semibold text-red-500">
-                    {getTaskSubteams(selectedTask).length > 0
-                      ? getTaskSubteams(selectedTask).join(' · ')
-                      : 'None'}
-                  </p>
+                  <div className="text-[var(--text-muted)] font-semibold mb-1.5">Team / Sub-Teams</div>
+                  <div className="space-y-0.5">
+                    {isTaskAssignedToFullTeam(selectedTask) && (
+                      <p className="font-bold text-[var(--text-primary)]">
+                        Full Team (Everyone)
+                      </p>
+                    )}
+                    {getTaskSubteams(selectedTask).length > 0 ? (
+                      <p className="font-semibold text-red-500">
+                        {getTaskSubteams(selectedTask).join(' · ')}
+                      </p>
+                    ) : !isTaskAssignedToFullTeam(selectedTask) ? (
+                      <p className="text-[var(--text-muted)]">None</p>
+                    ) : null}
+                  </div>
                 </div>
                 <div>
                   <div className="text-[var(--text-muted)] font-semibold mb-1.5">Managers</div>

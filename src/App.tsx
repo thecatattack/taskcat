@@ -23,6 +23,7 @@ import {
   cacheProfileSubteams,
   doesTaskMatchUserSubteams,
   getProfileSubteams,
+  isTaskAssignedToFullTeam,
   normalizeSubteamList,
 } from './lib/subteams';
 import { getSupabaseClient } from './lib/supabase';
@@ -309,6 +310,7 @@ export default function App() {
       const assigned =
         (t.managers || []).some((m) => m.id === currentUser.id) ||
         (t.assignees || []).some((a) => a.id === currentUser.id) ||
+        isTaskAssignedToFullTeam(t) ||
         doesTaskMatchUserSubteams(t, userSubteams);
       if (assigned) myTaskIds.add(t.id);
     }

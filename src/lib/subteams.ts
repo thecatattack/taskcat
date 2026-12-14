@@ -1,7 +1,8 @@
 import type { ParticipantRef, Profile, Task } from '../types/taskcat';
 
+export const FULL_TEAM_LABEL = 'Full Team';
+
 export const DEFAULT_SUBTEAMS: string[] = [
-  'Full Team',
   'Leads',
   'CAD',
   'Fabrication',
@@ -13,6 +14,10 @@ export const DEFAULT_SUBTEAMS: string[] = [
   'Outreach',
 ];
 
+export function isFullTeamName(name: string): boolean {
+  return name.trim().replace(/\s+/g, ' ').toLowerCase() === 'full team';
+}
+
 export function normalizeSubteamList(input: unknown): string[] {
   if (!Array.isArray(input)) return [];
   const seen = new Set<string>();
@@ -20,13 +25,34 @@ export function normalizeSubteamList(input: unknown): string[] {
   for (const item of input) {
     if (typeof item !== 'string') continue;
     const clean = item.trim().replace(/\s+/g, ' ');
-    if (!clean) continue;
+    if (!clean || isFullTeamName(clean)) continue;
     const key = clean.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(clean);
   }
   return out;
+}
+
+export function makeFullTeamParticipant(): ParticipantRef {
+  return {
+    id: 'full-team',
+    name: FULL_TEAM_LABEL,
+    avatar_url: null,
+    is_manual: true,
+    kind: 'full_team',
+  };
+}
+
+export function isFullTeamRef(p: ParticipantRef): boolean {
+  if (p.kind === 'full_team' || p.id === 'full-team' || p.id === 'subteam:full-team') {
+    return true;
+  }
+  return Boolean(p.is_manual && isFullTeamName(p.name || ''));
+}
+
+export function isTaskAssignedToFullTeam(task: Pick<Task, 'assignees'>): boolean {
+  return (task.assignees || []).some(isFullTeamRef);
 }
 
 export function makeSubteamParticipant(name: string): ParticipantRef {
@@ -42,6 +68,7 @@ export function makeSubteamParticipant(name: string): ParticipantRef {
 }
 
 export function isSubteamParticipant(p: ParticipantRef): boolean {
+  if (isFullTeamRef(p)) return false;
   return p.kind === 'subteam' || p.id.startsWith('subteam:');
 }
 
@@ -52,7 +79,9 @@ export function getTaskSubteams(task: Pick<Task, 'assignees'>): string[] {
 }
 
 export function getTaskMemberAssignees(task: Pick<Task, 'assignees'>): ParticipantRef[] {
-  return (task.assignees || []).filter((p) => !isSubteamParticipant(p));
+  return (task.assignees || []).filter(
+    (p) => !isSubteamParticipant(p) && !isFullTeamRef(p),
+  );
 }
 
 export function getProfileSubteams(
@@ -120,8 +149,20 @@ CREATE POLICY "team_settings_select_all" ON public.team_settings
   FOR SELECT TO anon, authenticated USING (TRUE);
 
 INSERT INTO public.team_settings (key, value)
-VALUES ('subteams', '["Full Team","Leads","CAD","Fabrication","Mechanisms","Wiring","Controls","Business","Media","Outreach"]'::jsonb)
+VALUES ('subteams', '["Leads","CAD","Fabrication","Mechanisms","Wiring","Controls","Business","Media","Outreach"]'::jsonb)
 ON CONFLICT (key) DO NOTHING;
+
+UPDATE public.team_settings
+SET value = COALESCE(
+  (
+    SELECT jsonb_agg(elem)
+    FROM jsonb_array_elements(value) AS elem
+    WHERE LOWER(TRIM(elem #>> '{}')) <> 'full team'
+  ),
+  '[]'::jsonb
+),
+updated_at = NOW()
+WHERE key = 'subteams';
 
 CREATE OR REPLACE FUNCTION public.admin_set_subteams(admin_passkey TEXT, next_subteams JSONB)
 RETURNS JSONB

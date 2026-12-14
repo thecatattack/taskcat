@@ -1,10 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar, Layers, Plus, X } from 'lucide-react';
+import { Calendar, Layers, Plus, Users, X } from 'lucide-react';
 import {
   DEFAULT_SUBTEAMS,
   getTaskMemberAssignees,
   getTaskSubteams,
+  isTaskAssignedToFullTeam,
+  makeFullTeamParticipant,
   makeSubteamParticipant,
+  normalizeSubteamList,
 } from '../lib/subteams';
 import {
   addDays,
@@ -75,6 +78,9 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   const [managers, setManagers] = useState<ParticipantRef[]>(initialTask?.managers || []);
   const [assignees, setAssignees] = useState<ParticipantRef[]>(() =>
     initialTask ? getTaskMemberAssignees(initialTask) : [],
+  );
+  const [assignFullTeam, setAssignFullTeam] = useState<boolean>(() =>
+    initialTask ? isTaskAssignedToFullTeam(initialTask) : false,
   );
   const [selectedSubteams, setSelectedSubteams] = useState<string[]>(() =>
     initialTask ? getTaskSubteams(initialTask) : [],
@@ -172,11 +178,10 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
     );
   };
 
-  const mergedSubteamChoices = useMemo(() => {
-    const seen = new Set(subteamOptions.map((s) => s.toLowerCase()));
-    const extras = selectedSubteams.filter((s) => !seen.has(s.toLowerCase()));
-    return [...subteamOptions, ...extras];
-  }, [subteamOptions, selectedSubteams]);
+  const mergedSubteamChoices = useMemo(
+    () => normalizeSubteamList([...subteamOptions, ...selectedSubteams]),
+    [subteamOptions, selectedSubteams],
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -190,6 +195,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
     const firstDate = sortedDates[0] || null;
     const lastDate = sortedDates[sortedDates.length - 1] || null;
     const combinedAssignees: ParticipantRef[] = [
+      ...(assignFullTeam ? [makeFullTeamParticipant()] : []),
       ...selectedSubteams.map(makeSubteamParticipant),
       ...assignees,
     ];
@@ -462,35 +468,60 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
             )}
           </div>
 
-          {/* Sub-Team Assignment */}
-          <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-red-500" />
-                Assign to Sub-Teams
-              </span>
-              <span className="text-[11px] font-mono-tabular text-[var(--text-muted)]">
-                {selectedSubteams.length} selected
-              </span>
+          {/* Full Team & Sub-Team Assignment */}
+          <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-hairline)]">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-red-500" />
+                  Full Team (Everyone in Season)
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                  Includes every active member in this season regardless of sub-team.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignFullTeam((v) => !v)}
+                className={`btn-alive px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors shrink-0 ${
+                  assignFullTeam
+                    ? 'bg-red-600 text-white border-red-600'
+                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:border-red-500'
+                }`}
+              >
+                {assignFullTeam ? 'Assigned to Full Team' : 'Assign to Full Team'}
+              </button>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {mergedSubteamChoices.map((st) => {
-                const active = selectedSubteams.includes(st);
-                return (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => toggleSubteam(st)}
-                    className={`btn-alive px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors ${
-                      active
-                        ? 'bg-red-600 text-white border-red-600'
-                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:border-red-500'
-                    }`}
-                  >
-                    {st}
-                  </button>
-                );
-              })}
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-red-500" />
+                  Assign to Sub-Teams
+                </span>
+                <span className="text-[11px] font-mono-tabular text-[var(--text-muted)]">
+                  {selectedSubteams.length} selected
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {mergedSubteamChoices.map((st) => {
+                  const active = selectedSubteams.includes(st);
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => toggleSubteam(st)}
+                      className={`btn-alive px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors ${
+                        active
+                          ? 'bg-red-600 text-white border-red-600'
+                          : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:border-red-500'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
