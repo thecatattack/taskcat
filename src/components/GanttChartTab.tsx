@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { getTaskSubteams } from '../lib/subteams';
 import { getSupabaseClient } from '../lib/supabase';
 import {
   addDays,
@@ -665,7 +666,15 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <div className="text-[var(--text-muted)] font-semibold mb-1.5">Sub-Teams</div>
+                  <p className="font-semibold text-red-500">
+                    {getTaskSubteams(selectedTask).length > 0
+                      ? getTaskSubteams(selectedTask).join(' · ')
+                      : 'None'}
+                  </p>
+                </div>
                 <div>
                   <div className="text-[var(--text-muted)] font-semibold mb-1.5">Managers</div>
                   <AvatarStack

@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   email TEXT,
   display_name TEXT NOT NULL DEFAULT 'Team Member',
   avatar_url TEXT,
+  subteams JSONB NOT NULL DEFAULT '[]'::jsonb,
   theme_preset TEXT NOT NULL DEFAULT 'carbon-diamond'
     CHECK (theme_preset IN ('carbon-diamond', 'high-contrast-matte', 'slate-circuit')),
   color_mode TEXT NOT NULL DEFAULT 'dark'
@@ -39,6 +40,22 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS subteams JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+CREATE TABLE IF NOT EXISTS public.team_settings (
+  key TEXT PRIMARY KEY,
+  value JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO public.team_settings (key, value)
+VALUES (
+  'subteams',
+  '["Full Team","Leads","CAD","Fabrication","Mechanisms","Wiring","Controls","Business","Media","Outreach"]'::jsonb
+)
+ON CONFLICT (key) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS public.seasons (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -135,6 +152,7 @@ AS $$
 DECLARE
   v_display_name TEXT;
   v_avatar TEXT;
+  v_subteams JSONB;
 BEGIN
   v_display_name := COALESCE(
     NULLIF(TRIM(NEW.raw_user_meta_data->>'display_name'), ''),
@@ -150,11 +168,21 @@ BEGIN
     NULLIF(TRIM(NEW.raw_user_meta_data->>'picture'), '')
   );
 
-  INSERT INTO public.profiles (id, email, display_name, avatar_url)
-  VALUES (NEW.id, NEW.email, v_display_name, v_avatar)
+  v_subteams := CASE
+    WHEN jsonb_typeof(NEW.raw_user_meta_data->'subteams') = 'array'
+      THEN NEW.raw_user_meta_data->'subteams'
+    ELSE '[]'::jsonb
+  END;
+
+  INSERT INTO public.profiles (id, email, display_name, avatar_url, subteams)
+  VALUES (NEW.id, NEW.email, v_display_name, v_avatar, v_subteams)
   ON CONFLICT (id) DO UPDATE
   SET email = COALESCE(EXCLUDED.email, public.profiles.email),
       avatar_url = COALESCE(public.profiles.avatar_url, EXCLUDED.avatar_url),
+      subteams = CASE
+        WHEN jsonb_array_length(public.profiles.subteams) = 0 THEN EXCLUDED.subteams
+        ELSE public.profiles.subteams
+      END,
       updated_at = NOW();
 
   RETURN NEW;
@@ -204,12 +232,18 @@ AS $$
 $$;
 
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.team_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.seasons ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.task_groups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tasks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.task_chat_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.activity_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.gantt_weeks ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "team_settings_select_all" ON public.team_settings;
+CREATE POLICY "team_settings_select_all" ON public.team_settings
+  FOR SELECT TO anon, authenticated
+  USING (TRUE);
 
 -- Profiles policies
 DROP POLICY IF EXISTS "profiles_select_authenticated" ON public.profiles;
@@ -415,11 +449,118 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.admin_set_subteams(
+  admin_passkey TEXT,
+  next_subteams JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_actor TEXT;
+BEGIN
+  IF NOT public.verify_admin_passkey(admin_passkey) THEN
+    RAISE EXCEPTION 'Invalid admin passkey or unauthorized session.';
+  END IF;
+
+  IF jsonb_typeof(next_subteams) <> 'array' THEN
+    RAISE EXCEPTION 'Sub-teams must be provided as a JSON array.';
+  END IF;
+
+  INSERT INTO public.team_settings (key, value, updated_at)
+  VALUES ('subteams', next_subteams, NOW())
+  ON CONFLICT (key) DO UPDATE
+  SET value = EXCLUDED.value,
+      updated_at = NOW();
+
+  SELECT display_name INTO v_actor FROM public.profiles WHERE id = auth.uid();
+
+  INSERT INTO public.activity_logs (user_id, actor_name, action_type, summary, details)
+  VALUES (
+    auth.uid(),
+    COALESCE(v_actor, 'Admin'),
+    'admin_update_subteams',
+    'Updated team sub-teams list',
+    jsonb_build_object('subteams', next_subteams)
+  );
+
+  RETURN next_subteams;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_set_user_subteams(
+  admin_passkey TEXT,
+  target_user_id UUID,
+  next_subteams JSONB
+)
+RETURNS public.profiles
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_updated public.profiles;
+  v_actor TEXT;
+  v_clean JSONB;
+BEGIN
+  IF NOT public.verify_admin_passkey(admin_passkey) THEN
+    RAISE EXCEPTION 'Invalid admin passkey or unauthorized session.';
+  END IF;
+
+  IF jsonb_typeof(next_subteams) <> 'array' THEN
+    RAISE EXCEPTION 'Sub-teams must be provided as a JSON array.';
+  END IF;
+
+  SELECT COALESCE(jsonb_agg(val), '[]'::jsonb)
+  INTO v_clean
+  FROM (
+    SELECT DISTINCT ON (LOWER(TRIM(elem))) TRIM(elem) AS val
+    FROM jsonb_array_elements_text(next_subteams) AS elem
+    WHERE LENGTH(TRIM(elem)) > 0
+  ) sub;
+
+  UPDATE public.profiles
+  SET subteams = v_clean,
+      updated_at = NOW()
+  WHERE id = target_user_id
+  RETURNING * INTO v_updated;
+
+  IF v_updated.id IS NULL THEN
+    RAISE EXCEPTION 'Account not found.';
+  END IF;
+
+  BEGIN
+    UPDATE auth.users
+    SET raw_user_meta_data = COALESCE(raw_user_meta_data, '{}'::jsonb) || jsonb_build_object('subteams', v_clean)
+    WHERE id = target_user_id;
+  EXCEPTION WHEN OTHERS THEN
+    NULL;
+  END;
+
+  SELECT display_name INTO v_actor FROM public.profiles WHERE id = auth.uid();
+
+  INSERT INTO public.activity_logs (user_id, actor_name, action_type, summary, details)
+  VALUES (
+    auth.uid(),
+    COALESCE(v_actor, 'Admin'),
+    'admin_update_user_subteams',
+    'Updated sub-teams for ' || v_updated.display_name,
+    jsonb_build_object('target_user_id', target_user_id, 'subteams', v_clean)
+  );
+
+  RETURN v_updated;
+END;
+$$;
+
 GRANT EXECUTE ON FUNCTION public.verify_team_passkey(TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.verify_admin_passkey(TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_list_accounts(TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_set_user_ban(TEXT, UUID, BOOLEAN) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_get_all_activity_logs(TEXT, INTEGER) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_set_subteams(TEXT, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_set_user_subteams(TEXT, UUID, JSONB) TO authenticated;
 
 -- 7. Enable Supabase Realtime Safely
 DO $$
@@ -428,6 +569,7 @@ DECLARE
 BEGIN
   FOREACH tbl IN ARRAY ARRAY[
     'profiles',
+    'team_settings',
     'seasons',
     'task_groups',
     'tasks',

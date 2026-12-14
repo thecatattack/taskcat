@@ -34,6 +34,7 @@ interface SeasonWorkspaceProps {
   activeTab: SeasonTabId;
   profiles: Profile[];
   currentUser: Profile;
+  subteamOptions: string[];
   colorMode: ColorMode;
   onChangeTab: (tab: SeasonTabId) => void;
   onBackHome: () => void;
@@ -55,6 +56,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
   activeTab,
   profiles,
   currentUser,
+  subteamOptions,
   colorMode,
   onChangeTab,
   onBackHome,
@@ -348,6 +350,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           season={season}
           groups={groups}
           weeks={weeks}
+          subteamOptions={subteamOptions}
           computedByGroup={computedByGroup}
           allComputedTasks={allComputedTasks}
           profiles={profiles}

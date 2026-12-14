@@ -5,6 +5,7 @@ import {
   CheckCheck,
   ExternalLink,
   Inbox,
+  Layers,
   MessageSquare,
   Search,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ import {
   markTaskChatRead,
   type ChatReadState,
 } from '../lib/mentions';
+import { getMatchingTaskSubteams, getTaskSubteams } from '../lib/subteams';
 import { getSupabaseClient } from '../lib/supabase';
 import { formatTimestamp } from '../lib/wbs';
 import type {
@@ -32,7 +34,7 @@ import { AvatarCircle } from './AvatarChip';
 import { TaskChatThread } from './TaskChatThread';
 import { MemberProfilePopup } from './TaskPopups';
 
-type InboxFilter = 'all' | 'mentions' | 'my_tasks' | 'unread';
+type InboxFilter = 'all' | 'mentions' | 'subteams' | 'my_tasks' | 'unread';
 
 interface ThreadSummary {
   taskId: string;
@@ -45,10 +47,13 @@ interface ThreadSummary {
   unreadMentionCount: number;
   isMyTask: boolean;
   hasMentionForMe: boolean;
+  matchingSubteams: string[];
+  allSubteams: string[];
 }
 
 interface InboxViewProps {
   currentUser: Profile;
+  userSubteams?: string[];
   profiles: Profile[];
   seasons: Season[];
   initialTaskId?: string | null;
@@ -58,6 +63,7 @@ interface InboxViewProps {
 
 export const InboxView: React.FC<InboxViewProps> = ({
   currentUser,
+  userSubteams = [],
   profiles,
   seasons,
   initialTaskId = null,
@@ -164,8 +170,10 @@ export const InboxView: React.FC<InboxViewProps> = ({
       const isAssignedOrMgr =
         (task.managers || []).some((m) => m.id === currentUser.id) ||
         (task.assignees || []).some((a) => a.id === currentUser.id);
+      const matchingSubteams = getMatchingTaskSubteams(task, userSubteams);
+      const allSubteams = getTaskSubteams(task);
       const hasParticipated = sortedDesc.some((m) => m.user_id === currentUser.id);
-      const isMyTask = isAssignedOrMgr || hasParticipated;
+      const isMyTask = isAssignedOrMgr || hasParticipated || matchingSubteams.length > 0;
 
       let latestMentionMessage: TaskChatMessage | null = null;
       let unreadCount = 0;
@@ -201,24 +209,28 @@ export const InboxView: React.FC<InboxViewProps> = ({
         unreadMentionCount,
         isMyTask,
         hasMentionForMe,
+        matchingSubteams,
+        allSubteams,
       });
     }
 
     list.sort((a, b) => b.latestMessage.created_at.localeCompare(a.latestMessage.created_at));
     return list;
-  }, [messages, taskMap, seasonNameMap, readState, currentUser]);
+  }, [messages, taskMap, seasonNameMap, readState, currentUser, userSubteams]);
 
   const filteredThreads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return threads.filter((th) => {
       if (seasonFilter !== 'all' && th.task.season_id !== seasonFilter) return false;
       if (filter === 'mentions' && !th.hasMentionForMe) return false;
+      if (filter === 'subteams' && th.matchingSubteams.length === 0) return false;
       if (filter === 'my_tasks' && !th.isMyTask) return false;
       if (filter === 'unread' && th.unreadCount === 0) return false;
       if (q) {
         const taskMatch =
           th.task.name.toLowerCase().includes(q) ||
-          th.seasonName.toLowerCase().includes(q);
+          th.seasonName.toLowerCase().includes(q) ||
+          th.allSubteams.some((s) => s.toLowerCase().includes(q));
         const msgMatch = th.messages.some(
           (m) =>
             m.message.toLowerCase().includes(q) ||
@@ -338,6 +350,11 @@ export const InboxView: React.FC<InboxViewProps> = ({
           [
             { id: 'all', label: 'All Chats', count: threads.length },
             { id: 'mentions', label: 'Mentions (@You)', count: totalUnreadMentions },
+            {
+              id: 'subteams',
+              label: 'My Sub-Teams',
+              count: threads.filter((t) => t.matchingSubteams.length > 0).length,
+            },
             { id: 'my_tasks', label: 'My Tasks', count: threads.filter((t) => t.isMyTask).length },
             { id: 'unread', label: 'Unread', count: threads.filter((t) => t.unreadCount > 0).length },
           ] as { id: InboxFilter; label: string; count: number }[]
@@ -449,8 +466,17 @@ export const InboxView: React.FC<InboxViewProps> = ({
                           </span>
                         </div>
 
-                        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mt-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)] mt-0.5">
                           <span className="truncate">{th.seasonName}</span>
+                          {th.matchingSubteams.length > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-red-500 font-semibold inline-flex items-center gap-0.5 shrink-0">
+                                <Layers className="w-3 h-3" />
+                                {th.matchingSubteams.join(', ')}
+                              </span>
+                            </>
+                          )}
                           {th.hasMentionForMe && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -507,7 +533,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                     </button>
                     <div className="min-w-0">
                       <h2 className="text-sm font-bold truncate">{activeThread.task.name}</h2>
-                      <div className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
+                      <div className="text-[11px] text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
                         <span className="truncate">{activeThread.seasonName}</span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono-tabular">
@@ -517,6 +543,15 @@ export const InboxView: React.FC<InboxViewProps> = ({
                             ? `In Progress (${activeThread.task.progress_percent}%)`
                             : 'Not Started'}
                         </span>
+                        {activeThread.allSubteams.length > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] font-medium">
+                              <Layers className="w-3 h-3 text-red-500" />
+                              {activeThread.allSubteams.join(', ')}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>

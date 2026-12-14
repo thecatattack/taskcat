@@ -1,5 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar, Plus, X } from 'lucide-react';
+import { Calendar, Layers, Plus, X } from 'lucide-react';
+import {
+  DEFAULT_SUBTEAMS,
+  getTaskMemberAssignees,
+  getTaskSubteams,
+  makeSubteamParticipant,
+} from '../lib/subteams';
 import {
   addDays,
   diffDays,
@@ -44,6 +50,7 @@ interface TaskFormModalProps {
   defaultParentTaskId?: string | null;
   groups: TaskGroup[];
   weeks?: GanttWeek[];
+  subteamOptions?: string[];
   allSeasonTasks: ComputedTask[];
   currentUser: Profile;
   profiles: Profile[];
@@ -58,6 +65,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   defaultParentTaskId = null,
   groups,
   weeks = [],
+  subteamOptions = DEFAULT_SUBTEAMS,
   allSeasonTasks,
   currentUser,
   profiles,
@@ -68,7 +76,12 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   const [name, setName] = useState(initialTask?.name || '');
   const [notes, setNotes] = useState(initialTask?.notes || '');
   const [managers, setManagers] = useState<ParticipantRef[]>(initialTask?.managers || []);
-  const [assignees, setAssignees] = useState<ParticipantRef[]>(initialTask?.assignees || []);
+  const [assignees, setAssignees] = useState<ParticipantRef[]>(() =>
+    initialTask ? getTaskMemberAssignees(initialTask) : [],
+  );
+  const [selectedSubteams, setSelectedSubteams] = useState<string[]>(() =>
+    initialTask ? getTaskSubteams(initialTask) : [],
+  );
   const [selectedDates, setSelectedDates] = useState<string[]>(() =>
     initialTask ? getTaskScheduledDates(initialTask) : [],
   );
@@ -161,6 +174,20 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
     );
   };
 
+  const toggleSubteam = (subteamName: string) => {
+    setSelectedSubteams((prev) =>
+      prev.includes(subteamName)
+        ? prev.filter((s) => s !== subteamName)
+        : [...prev, subteamName],
+    );
+  };
+
+  const mergedSubteamChoices = useMemo(() => {
+    const seen = new Set(subteamOptions.map((s) => s.toLowerCase()));
+    const extras = selectedSubteams.filter((s) => !seen.has(s.toLowerCase()));
+    return [...subteamOptions, ...extras];
+  }, [subteamOptions, selectedSubteams]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -172,6 +199,10 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
     const sortedDates = normalizeDateList(selectedDates);
     const firstDate = sortedDates[0] || null;
     const lastDate = sortedDates[sortedDates.length - 1] || null;
+    const combinedAssignees: ParticipantRef[] = [
+      ...selectedSubteams.map(makeSubteamParticipant),
+      ...assignees,
+    ];
 
     setSaving(true);
     try {
@@ -182,7 +213,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
         name: name.trim(),
         notes: notes.trim(),
         managers,
-        assignees,
+        assignees: combinedAssignees,
         start_date: firstDate,
         end_date: lastDate,
         status,
@@ -442,6 +473,38 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                 />
               </div>
             )}
+          </div>
+
+          {/* Sub-Team Assignment */}
+          <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-red-500" />
+                Assign to Sub-Teams
+              </span>
+              <span className="text-[11px] font-mono-tabular text-[var(--text-muted)]">
+                {selectedSubteams.length} selected
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {mergedSubteamChoices.map((st) => {
+                const active = selectedSubteams.includes(st);
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => toggleSubteam(st)}
+                    className={`btn-alive px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-red-600 text-white border-red-600'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:border-red-500'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Managers & Assignees */}

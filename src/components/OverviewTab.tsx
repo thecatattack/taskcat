@@ -12,6 +12,7 @@ import {
   Tooltip,
 } from 'chart.js';
 import { ArrowDown, ArrowUp, LayoutGrid, Users } from 'lucide-react';
+import { isSubteamParticipant } from '../lib/subteams';
 import { getSupabaseClient } from '../lib/supabase';
 import type {
   ColorMode,
@@ -152,6 +153,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     }
     for (const t of tasks) {
       for (const m of [...(t.managers || []), ...(t.assignees || [])]) {
+        if (isSubteamParticipant(m)) continue;
         if (!map.has(m.id)) {
           map.set(m.id, m);
         }

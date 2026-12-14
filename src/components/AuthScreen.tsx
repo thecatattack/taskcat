@@ -1,23 +1,36 @@
 import React, { useState } from 'react';
-import { LogIn, Mail, Lock, UserPlus, AlertCircle, ArrowRight } from 'lucide-react';
+import { LogIn, Mail, Lock, UserPlus, AlertCircle, ArrowRight, Layers } from 'lucide-react';
+import { DEFAULT_SUBTEAMS } from '../lib/subteams';
 import { getSupabaseClient } from '../lib/supabase';
 
 interface AuthScreenProps {
+  subteamOptions?: string[];
   onSuccess: () => void;
   onResetPasskey: () => void;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, onResetPasskey }) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({
+  subteamOptions = DEFAULT_SUBTEAMS,
+  onSuccess,
+  onResetPasskey,
+}) => {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [firstName, setFirstName] = useState('');
   const [lastInitial, setLastInitial] = useState('');
+  const [selectedSubteams, setSelectedSubteams] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
   const supabase = getSupabaseClient();
+
+  const toggleSubteam = (name: string) => {
+    setSelectedSubteams((prev) =>
+      prev.includes(name) ? prev.filter((s) => s !== name) : [...prev, name],
+    );
+  };
 
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -36,6 +49,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, onResetPasske
         setError('Please enter both your first name and last initial (e.g. Evan M.).');
         return;
       }
+      if (selectedSubteams.length === 0) {
+        setError('Please select at least one sub-team for your account.');
+        return;
+      }
       if (password.length < 6) {
         setError('Password must be at least 6 characters.');
         return;
@@ -52,6 +69,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, onResetPasske
             data: {
               display_name: displayName,
               full_name: displayName,
+              subteams: selectedSubteams,
             },
           },
         });
@@ -251,6 +269,42 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, onResetPasske
               />
             </div>
           </div>
+
+          {mode === 'signup' && (
+            <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-red-500" />
+                  Your Sub-Teams (Required)
+                </span>
+                <span className="text-[11px] font-mono-tabular text-[var(--text-muted)]">
+                  {selectedSubteams.length} selected
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Select the sub-teams you belong to so you receive their task updates in your Inbox.
+              </p>
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {subteamOptions.map((st) => {
+                  const active = selectedSubteams.includes(st);
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => toggleSubteam(st)}
+                      className={`btn-alive px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors ${
+                        active
+                          ? 'bg-red-600 text-white border-red-600'
+                          : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:border-red-500'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {error && (
             <div className="flex items-start gap-2 text-xs text-red-500 bg-red-500/10 border border-red-500/25 rounded-lg px-3 py-2">

@@ -1,15 +1,19 @@
 import React, { useState } from 'react';
-import { KeyRound, LogOut, MailCheck, Moon, Palette, Sun, X } from 'lucide-react';
+import { KeyRound, Layers, LogOut, MailCheck, Moon, Palette, Sun, X } from 'lucide-react';
+import { DEFAULT_SUBTEAMS } from '../lib/subteams';
 import { getSupabaseClient } from '../lib/supabase';
 import type { ColorMode, Profile, ThemePreset } from '../types/taskcat';
 import { AvatarCircle } from './AvatarChip';
 
 interface ProfileSettingsModalProps {
   profile: Profile;
+  subteamOptions?: string[];
+  userSubteams?: string[];
   themePreset: ThemePreset;
   colorMode: ColorMode;
   onChangeTheme: (preset: ThemePreset, mode: ColorMode) => Promise<void>;
   onUpdateProfileName: (newName: string) => Promise<void>;
+  onUpdateProfileSubteams: (subteams: string[]) => Promise<void>;
   onSignOut: () => Promise<void>;
   onResetPasskey: () => void;
   onClose: () => void;
@@ -38,16 +42,22 @@ const THEME_OPTIONS: { id: ThemePreset; label: string; desc: string; swatch: str
 
 export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   profile,
+  subteamOptions = DEFAULT_SUBTEAMS,
+  userSubteams = [],
   themePreset,
   colorMode,
   onChangeTheme,
   onUpdateProfileName,
+  onUpdateProfileSubteams,
   onSignOut,
   onResetPasskey,
   onClose,
 }) => {
   const [displayName, setDisplayName] = useState(profile.display_name);
   const [savingName, setSavingName] = useState(false);
+  const [selectedSubteams, setSelectedSubteams] = useState<string[]>(userSubteams);
+  const [savingSubteams, setSavingSubteams] = useState(false);
+  const [subteamSavedMsg, setSubteamSavedMsg] = useState('');
   const [resetStatus, setResetStatus] = useState('');
   const [statusError, setStatusError] = useState('');
 
@@ -62,6 +72,31 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
       setStatusError(err instanceof Error ? err.message : 'Failed to save name.');
     } finally {
       setSavingName(false);
+    }
+  };
+
+  const toggleSubteam = (name: string) => {
+    setSubteamSavedMsg('');
+    setSelectedSubteams((prev) =>
+      prev.includes(name) ? prev.filter((s) => s !== name) : [...prev, name],
+    );
+  };
+
+  const handleSaveSubteams = async () => {
+    setStatusError('');
+    setSubteamSavedMsg('');
+    if (selectedSubteams.length === 0) {
+      setStatusError('Select at least one sub-team so you stay connected in Inbox.');
+      return;
+    }
+    setSavingSubteams(true);
+    try {
+      await onUpdateProfileSubteams(selectedSubteams);
+      setSubteamSavedMsg('Sub-teams updated.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Failed to save sub-teams.');
+    } finally {
+      setSavingSubteams(false);
     }
   };
 
@@ -142,6 +177,52 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               </button>
             </div>
           </form>
+
+          {/* My Sub-Teams */}
+          <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-red-500" />
+                My Sub-Teams
+              </span>
+              <span className="text-[11px] font-mono-tabular text-[var(--text-muted)]">
+                {selectedSubteams.length} selected
+              </span>
+            </div>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              You receive Inbox notifications for tasks assigned to your sub-teams.
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {subteamOptions.map((st) => {
+                const active = selectedSubteams.includes(st);
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => toggleSubteam(st)}
+                    className={`btn-alive px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-red-600 text-white border-red-600'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:border-red-500'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <span className="text-xs text-emerald-500 font-medium">{subteamSavedMsg}</span>
+              <button
+                type="button"
+                onClick={handleSaveSubteams}
+                disabled={savingSubteams}
+                className="btn-alive px-4 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold whitespace-nowrap"
+              >
+                {savingSubteams ? 'Saving...' : 'Save Sub-Teams'}
+              </button>
+            </div>
+          </div>
 
           {/* Light / Dark Mode */}
           <div>

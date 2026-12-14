@@ -16,10 +16,11 @@ export type OverviewPreset = 'executive' | 'progress-focus' | 'workload-risk' | 
 export type OverviewWidgetKey = 'progress' | 'status_pie' | 'group_bar' | 'workload_bar';
 
 export interface ParticipantRef {
-  id: string; // user UUID or 'manual:<slug>'
+  id: string; // user UUID, 'manual:<slug>', or 'subteam:<slug>'
   name: string;
   avatar_url?: string | null;
   is_manual: boolean;
+  kind?: 'member' | 'manual' | 'subteam';
 }
 
 export interface Profile {
@@ -27,6 +28,7 @@ export interface Profile {
   email: string | null;
   display_name: string;
   avatar_url: string | null;
+  subteams?: string[];
   theme_preset: ThemePreset;
   color_mode: ColorMode;
   is_banned: boolean;

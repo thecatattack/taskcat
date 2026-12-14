@@ -1,5 +1,28 @@
-import React, { useState } from 'react';
-import { Ban, CheckCircle2, History, KeyRound, ShieldAlert, Users } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Ban,
+  Check,
+  CheckCircle2,
+  Copy,
+  Edit3,
+  History,
+  KeyRound,
+  Layers,
+  Plus,
+  RotateCcw,
+  Save,
+  ShieldAlert,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  DEFAULT_SUBTEAMS,
+  SUBTEAM_MIGRATION_SQL,
+  normalizeSubteamList,
+} from '../lib/subteams';
 import { getSupabaseClient } from '../lib/supabase';
 import { formatTimestamp } from '../lib/wbs';
 import type { ActivityLog, Profile } from '../types/taskcat';
@@ -7,12 +30,16 @@ import { AvatarCircle } from './AvatarChip';
 
 interface AdminConsoleProps {
   currentUser: Profile;
+  subteamOptions: string[];
   onRefreshProfiles: () => Promise<void>;
+  onRefreshSubteams: () => Promise<void>;
 }
 
 export const AdminConsole: React.FC<AdminConsoleProps> = ({
   currentUser,
+  subteamOptions,
   onRefreshProfiles,
+  onRefreshSubteams,
 }) => {
   const [adminPasskey, setAdminPasskey] = useState('');
   const [unlockedKey, setUnlockedKey] = useState<string | null>(null);
@@ -20,7 +47,25 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [activeView, setActiveView] = useState<'accounts' | 'logs'>('accounts');
+  const [activeView, setActiveView] = useState<'accounts' | 'subteams' | 'logs'>('accounts');
+
+  // Sub-team editor state
+  const [draftSubteams, setDraftSubteams] = useState<string[]>(subteamOptions);
+  const [newSubteamName, setNewSubteamName] = useState('');
+  const [savingSubteams, setSavingSubteams] = useState(false);
+  const [subteamStatusMsg, setSubteamStatusMsg] = useState('');
+  const [needsSubteamMigration, setNeedsSubteamMigration] = useState(false);
+  const [copiedMigrationSql, setCopiedMigrationSql] = useState(false);
+
+  // Per-user sub-team editor modal state
+  const [editingMember, setEditingMember] = useState<Profile | null>(null);
+  const [memberSubteamsDraft, setMemberSubteamsDraft] = useState<string[]>([]);
+  const [savingMemberSubteams, setSavingMemberSubteams] = useState(false);
+  const [accountStatusMsg, setAccountStatusMsg] = useState('');
+
+  useEffect(() => {
+    setDraftSubteams(subteamOptions);
+  }, [subteamOptions]);
 
   const loadAdminData = async (key: string) => {
     const supabase = getSupabaseClient();
@@ -89,6 +134,151 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     }
   };
 
+  const handleAddDraftSubteam = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newSubteamName.trim().replace(/\s+/g, ' ');
+    if (!clean) return;
+    const merged = normalizeSubteamList([...draftSubteams, clean]);
+    setDraftSubteams(merged);
+    setNewSubteamName('');
+    setSubteamStatusMsg('');
+  };
+
+  const handleRenameDraftSubteam = (idx: number, nextValue: string) => {
+    setDraftSubteams((prev) => prev.map((item, i) => (i === idx ? nextValue : item)));
+    setSubteamStatusMsg('');
+  };
+
+  const handleMoveDraftSubteam = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= draftSubteams.length) return;
+    setDraftSubteams((prev) => {
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(target, 0, item);
+      return copy;
+    });
+    setSubteamStatusMsg('');
+  };
+
+  const handleRemoveDraftSubteam = (idx: number) => {
+    setDraftSubteams((prev) => prev.filter((_, i) => i !== idx));
+    setSubteamStatusMsg('');
+  };
+
+  const handleSaveSubteams = async () => {
+    if (!unlockedKey) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    const clean = normalizeSubteamList(draftSubteams);
+    if (clean.length === 0) {
+      setError('Keep at least one sub-team in the list.');
+      return;
+    }
+
+    setError('');
+    setSubteamStatusMsg('');
+    setNeedsSubteamMigration(false);
+    setSavingSubteams(true);
+    try {
+      const { error: rpcErr } = await supabase.rpc('admin_set_subteams', {
+        admin_passkey: unlockedKey,
+        next_subteams: clean,
+      });
+      if (rpcErr) {
+        const msg = rpcErr.message || '';
+        if (
+          msg.toLowerCase().includes('admin_set_subteams') ||
+          msg.toLowerCase().includes('team_settings') ||
+          msg.toLowerCase().includes('schema cache')
+        ) {
+          setNeedsSubteamMigration(true);
+        }
+        setError(msg || 'Could not update sub-teams.');
+        return;
+      }
+      setDraftSubteams(clean);
+      await onRefreshSubteams();
+      setSubteamStatusMsg('Sub-team list updated for all Team #451 accounts.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update sub-teams.');
+    } finally {
+      setSavingSubteams(false);
+    }
+  };
+
+  const handleOpenMemberSubteams = (target: Profile) => {
+    setError('');
+    setAccountStatusMsg('');
+    setEditingMember(target);
+    setMemberSubteamsDraft(normalizeSubteamList(target.subteams));
+  };
+
+  const handleToggleMemberSubteam = (name: string) => {
+    setMemberSubteamsDraft((prev) => {
+      const exists = prev.some((item) => item.toLowerCase() === name.toLowerCase());
+      return exists
+        ? prev.filter((item) => item.toLowerCase() !== name.toLowerCase())
+        : [...prev, name];
+    });
+  };
+
+  const handleSaveMemberSubteams = async () => {
+    if (!unlockedKey || !editingMember) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    const clean = normalizeSubteamList(memberSubteamsDraft);
+    setError('');
+    setAccountStatusMsg('');
+    setNeedsSubteamMigration(false);
+    setSavingMemberSubteams(true);
+    try {
+      const { error: rpcErr } = await supabase.rpc('admin_set_user_subteams', {
+        admin_passkey: unlockedKey,
+        target_user_id: editingMember.id,
+        next_subteams: clean,
+      });
+      if (rpcErr) {
+        const msg = rpcErr.message || '';
+        if (
+          msg.toLowerCase().includes('admin_set_user_subteams') ||
+          msg.toLowerCase().includes('subteams') ||
+          msg.toLowerCase().includes('schema cache')
+        ) {
+          setNeedsSubteamMigration(true);
+        }
+        setError(msg || 'Could not update member sub-teams.');
+        return;
+      }
+
+      if (editingMember.id === currentUser.id) {
+        await supabase.auth.updateUser({ data: { subteams: clean } });
+      }
+
+      const targetName = editingMember.display_name;
+      setEditingMember(null);
+      await loadAdminData(unlockedKey);
+      await onRefreshProfiles();
+      setAccountStatusMsg(`Updated sub-teams for ${targetName}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update member sub-teams.');
+    } finally {
+      setSavingMemberSubteams(false);
+    }
+  };
+
+  const handleCopyMigrationSql = async () => {
+    try {
+      await navigator.clipboard.writeText(SUBTEAM_MIGRATION_SQL);
+      setCopiedMigrationSql(true);
+      setTimeout(() => setCopiedMigrationSql(false), 2500);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
   if (!unlockedKey) {
     return (
       <div className="max-w-md mx-auto px-4 py-12">
@@ -147,11 +337,11 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Admin Console</h1>
           <p className="text-xs text-[var(--text-muted)]">
-            Manage all registered Cat Attack accounts and inspect global activity logs.
+            Manage Team #451 accounts, customize sub-teams, and inspect global activity logs.
           </p>
         </div>
 
-        <div className="flex p-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
+        <div className="flex flex-wrap p-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] gap-1">
           <button
             type="button"
             onClick={() => setActiveView('accounts')}
@@ -163,6 +353,18 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           >
             <Users className="w-3.5 h-3.5" />
             Accounts ({accounts.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('subteams')}
+            className={`btn-alive px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
+              activeView === 'subteams'
+                ? 'bg-red-600 text-white'
+                : 'text-[var(--text-secondary)]'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            Sub-Teams ({subteamOptions.length})
           </button>
           <button
             type="button"
@@ -183,83 +385,254 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         </div>
       )}
 
+      {needsSubteamMigration && (
+        <div className="surface-card rounded-2xl p-5 border border-amber-500/35 bg-amber-500/5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-amber-500">
+                Database Update Needed for Admin Sub-Team Editing
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                Run this one-time SQL snippet in your Supabase SQL Editor so the Admin Console can
+                save custom sub-teams globally.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyMigrationSql}
+              className="btn-alive px-3 py-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-amber-500 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              {copiedMigrationSql ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  Copied SQL
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy SQL Migration
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
       {activeView === 'accounts' ? (
-        <div className="surface-card rounded-2xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[680px]">
-              <thead>
-                <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 text-[11px] font-semibold text-[var(--text-muted)]">
-                  <th className="py-3 px-4">Member</th>
-                  <th className="py-3 px-4">Email</th>
-                  <th className="py-3 px-4">Joined</th>
-                  <th className="py-3 px-4">Account Status</th>
-                  <th className="py-3 px-4 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-hairline)] text-xs">
-                {accounts.map((acc) => {
-                  const isSelf = acc.id === currentUser.id;
-                  return (
-                    <tr key={acc.id} className="hover:bg-[var(--bg-elevated)]/40">
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-2.5">
-                          <AvatarCircle
-                            participant={{
-                              id: acc.id,
-                              name: acc.display_name,
-                              avatar_url: acc.avatar_url,
-                              is_manual: false,
-                            }}
-                            size="sm"
-                          />
-                          <span className="font-semibold">
-                            {acc.display_name} {isSelf ? '(You)' : ''}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-[var(--text-secondary)]">
-                        {acc.email || 'OAuth Login'}
-                      </td>
-                      <td className="py-3 px-4 font-mono-tabular text-[var(--text-muted)]">
-                        {formatTimestamp(acc.created_at)}
-                      </td>
-                      <td className="py-3 px-4 font-semibold">
-                        {acc.is_banned ? (
-                          <span className="text-red-500">Banned</span>
-                        ) : (
-                          <span className="text-emerald-500">Active</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        {!isSelf && (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleBan(acc)}
-                            className={`btn-alive px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-                              acc.is_banned
-                                ? 'bg-emerald-600/15 text-emerald-500 border border-emerald-600/30 hover:bg-emerald-600 hover:text-white'
-                                : 'bg-red-600/15 text-red-500 border border-red-600/30 hover:bg-red-600 hover:text-white'
-                            }`}
-                          >
-                            {acc.is_banned ? (
-                              <>
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                Unban
-                              </>
-                            ) : (
-                              <>
-                                <Ban className="w-3.5 h-3.5" />
-                                Ban
-                              </>
+        <div className="space-y-3">
+          {accountStatusMsg && (
+            <div className="text-xs text-emerald-500 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-4 py-2.5">
+              {accountStatusMsg}
+            </div>
+          )}
+          <div className="surface-card rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse min-w-[820px]">
+                <thead>
+                  <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 text-[11px] font-semibold text-[var(--text-muted)]">
+                    <th className="py-3 px-4">Member</th>
+                    <th className="py-3 px-4">Email</th>
+                    <th className="py-3 px-4">Sub-Teams</th>
+                    <th className="py-3 px-4">Joined</th>
+                    <th className="py-3 px-4">Account Status</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-hairline)] text-xs">
+                  {accounts.map((acc) => {
+                    const isSelf = acc.id === currentUser.id;
+                    const accSubteams = normalizeSubteamList(acc.subteams);
+                    return (
+                      <tr key={acc.id} className="hover:bg-[var(--bg-elevated)]/40">
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-2.5">
+                            <AvatarCircle
+                              participant={{
+                                id: acc.id,
+                                name: acc.display_name,
+                                avatar_url: acc.avatar_url,
+                                is_manual: false,
+                              }}
+                              size="sm"
+                            />
+                            <span className="font-semibold">
+                              {acc.display_name} {isSelf ? '(You)' : ''}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-[var(--text-secondary)]">
+                          {acc.email || 'OAuth Login'}
+                        </td>
+                        <td className="py-3 px-4 text-[var(--text-secondary)] max-w-[240px]">
+                          {accSubteams.length > 0 ? (
+                            <span className="text-[11px] font-medium">
+                              {accSubteams.join(', ')}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-[var(--text-muted)]">Not set</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 font-mono-tabular text-[var(--text-muted)]">
+                          {formatTimestamp(acc.created_at)}
+                        </td>
+                        <td className="py-3 px-4 font-semibold">
+                          {acc.is_banned ? (
+                            <span className="text-red-500">Banned</span>
+                          ) : (
+                            <span className="text-emerald-500">Active</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenMemberSubteams(acc)}
+                              className="btn-alive px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-red-500 hover:text-[var(--text-primary)] whitespace-nowrap"
+                            >
+                              <Edit3 className="w-3.5 h-3.5 text-red-500" />
+                              Edit Sub-Teams
+                            </button>
+                            {!isSelf && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleBan(acc)}
+                                className={`btn-alive px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                                  acc.is_banned
+                                    ? 'bg-emerald-600/15 text-emerald-500 border border-emerald-600/30 hover:bg-emerald-600 hover:text-white'
+                                    : 'bg-red-600/15 text-red-500 border border-red-600/30 hover:bg-red-600 hover:text-white'
+                                }`}
+                              >
+                                {acc.is_banned ? (
+                                  <>
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    Unban
+                                  </>
+                                ) : (
+                                  <>
+                                    <Ban className="w-3.5 h-3.5" />
+                                    Ban
+                                  </>
+                                )}
+                              </button>
                             )}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : activeView === 'subteams' ? (
+        <div className="surface-card rounded-2xl p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold">Manage Team Sub-Teams</h2>
+              <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                These choices appear during signup, in Profile Settings, and when assigning tasks.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftSubteams(DEFAULT_SUBTEAMS);
+                  setSubteamStatusMsg('');
+                }}
+                className="btn-alive px-3 py-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-red-500 text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset Defaults
+              </button>
+              <button
+                type="button"
+                disabled={savingSubteams}
+                onClick={handleSaveSubteams}
+                className="btn-alive px-4 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingSubteams ? 'Saving...' : 'Save Sub-Teams'}
+              </button>
+            </div>
+          </div>
+
+          <form onSubmit={handleAddDraftSubteam} className="flex gap-2">
+            <input
+              type="text"
+              value={newSubteamName}
+              onChange={(e) => setNewSubteamName(e.target.value)}
+              placeholder="Add new sub-team (e.g. Drive Team, Scouting, Strategy)"
+              className="flex-1 px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs focus:outline-none focus:border-red-500"
+            />
+            <button
+              type="submit"
+              className="btn-alive px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-red-500 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Plus className="w-3.5 h-3.5 text-red-500" />
+              Add Sub-Team
+            </button>
+          </form>
+
+          {subteamStatusMsg && (
+            <div className="text-xs text-emerald-500 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-4 py-2.5">
+              {subteamStatusMsg}
+            </div>
+          )}
+
+          <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-xl overflow-hidden">
+            {draftSubteams.length === 0 ? (
+              <div className="py-8 text-center text-xs text-[var(--text-muted)]">
+                No sub-teams in draft. Add at least one or reset to defaults.
+              </div>
+            ) : (
+              draftSubteams.map((st, idx) => (
+                <div
+                  key={`${idx}-${st}`}
+                  className="px-3.5 py-2.5 bg-[var(--bg-surface)] flex items-center gap-2.5"
+                >
+                  <span className="font-mono-tabular text-[11px] text-[var(--text-muted)] w-6 text-right shrink-0">
+                    {idx + 1}.
+                  </span>
+                  <input
+                    type="text"
+                    value={st}
+                    onChange={(e) => handleRenameDraftSubteam(idx, e.target.value)}
+                    aria-label={`Sub-team ${idx + 1}`}
+                    className="flex-1 px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs font-medium focus:outline-none focus:border-red-500"
+                  />
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleMoveDraftSubteam(idx, -1)}
+                      disabled={idx === 0}
+                      className="btn-alive p-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-red-500 disabled:opacity-35"
+                      title="Move up"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveDraftSubteam(idx, 1)}
+                      disabled={idx === draftSubteams.length - 1}
+                      className="btn-alive p-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-red-500 disabled:opacity-35"
+                      title="Move down"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveDraftSubteam(idx)}
+                      className="btn-alive p-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-red-500 hover:bg-red-600 hover:text-white hover:border-red-600"
+                      title="Remove sub-team"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
       ) : (
@@ -287,6 +660,118 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           )}
         </div>
       )}
+
+      {editingMember && (() => {
+        const optionChoices = normalizeSubteamList([...subteamOptions, ...memberSubteamsDraft]);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
+            <div className="w-full max-w-md surface-card rounded-2xl p-6 animate-modal-pop space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <AvatarCircle
+                    participant={{
+                      id: editingMember.id,
+                      name: editingMember.display_name,
+                      avatar_url: editingMember.avatar_url,
+                      is_manual: false,
+                    }}
+                    size="sm"
+                  />
+                  <div className="min-w-0">
+                    <h2 className="text-base font-bold truncate">
+                      Edit Sub-Teams · {editingMember.display_name}
+                    </h2>
+                    <p className="text-xs text-[var(--text-muted)] truncate">
+                      {editingMember.email || 'OAuth Login'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingMember(null)}
+                  className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  aria-label="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-[var(--text-secondary)]">
+                    Sub-Team Affiliations ({memberSubteamsDraft.length})
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMemberSubteamsDraft(optionChoices)}
+                      className="text-[11px] font-semibold text-red-500 hover:underline"
+                    >
+                      Select All
+                    </button>
+                    <span className="text-[var(--text-muted)]">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setMemberSubteamsDraft([])}
+                      className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {optionChoices.map((st) => {
+                    const active = memberSubteamsDraft.some(
+                      (item) => item.toLowerCase() === st.toLowerCase(),
+                    );
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => handleToggleMemberSubteam(st)}
+                        className={`btn-alive px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                          active
+                            ? 'bg-red-600 text-white border-red-600'
+                            : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-red-500'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {memberSubteamsDraft.length === 0 && (
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Leaving all sub-teams unchecked removes all sub-team Inbox notifications for
+                    this member until they or an admin assigns one.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingMember(null)}
+                  className="btn-alive px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={savingMemberSubteams}
+                  onClick={handleSaveMemberSubteams}
+                  className="btn-alive px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingMemberSubteams ? 'Saving...' : 'Save Affiliation'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
