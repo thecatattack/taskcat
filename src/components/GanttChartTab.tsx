@@ -322,17 +322,17 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
         </div>
       ) : (
         <div className="surface-card rounded-2xl overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="overflow-auto max-h-[72vh]">
             <div
               className="relative"
               style={{ width: `${LABEL_COL_WIDTH + totalTimelineWidth}px` }}
             >
               {/* Top Sticky X-Axis Header */}
-              <div className="flex border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] sticky top-0 z-20">
+              <div className="flex border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] sticky top-0 z-30 shadow-[0_2px_8px_rgba(0,0,0,0.08)]">
                 {/* Left Corner Label */}
                 <div
                   style={{ width: `${LABEL_COL_WIDTH}px` }}
-                  className="shrink-0 sticky left-0 z-30 bg-[var(--bg-elevated)] border-r border-[var(--border-hairline)] px-4 flex items-center text-xs font-bold text-[var(--text-secondary)]"
+                  className="shrink-0 sticky left-0 z-40 bg-[var(--bg-elevated)] border-r border-[var(--border-hairline)] px-4 flex items-center text-xs font-bold text-[var(--text-secondary)]"
                 >
                   WBS / Task Hierarchy
                 </div>
@@ -403,7 +403,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                   {showTodayLine && todayIndex !== undefined && (
                     <div
                       aria-label="Today marker"
-                      className="absolute top-0 bottom-0 pointer-events-none z-20"
+                      className="absolute top-0 bottom-0 pointer-events-none z-[15]"
                       style={{
                         left: `${LABEL_COL_WIDTH + todayIndex * DAY_WIDTH + DAY_WIDTH / 2 - 1}px`,
                       }}
