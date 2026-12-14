@@ -40,7 +40,6 @@ export interface TaskFormPayload {
   end_date: string | null;
   status: TaskStatus;
   progress_percent: number;
-  dependencies: string[];
 }
 
 interface TaskFormModalProps {
@@ -51,7 +50,6 @@ interface TaskFormModalProps {
   groups: TaskGroup[];
   weeks?: GanttWeek[];
   subteamOptions?: string[];
-  allSeasonTasks: ComputedTask[];
   currentUser: Profile;
   profiles: Profile[];
   onSave: (payload: TaskFormPayload) => Promise<void>;
@@ -66,7 +64,6 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   groups,
   weeks = [],
   subteamOptions = DEFAULT_SUBTEAMS,
-  allSeasonTasks,
   currentUser,
   profiles,
   onSave,
@@ -94,7 +91,6 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
       ? initialTask.progress_percent
       : 0,
   );
-  const [dependencies, setDependencies] = useState<string[]>(initialTask?.dependencies || []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -168,12 +164,6 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
     if (next === 'in_progress' && (progress === 0 || progress === 100)) setProgress(50);
   };
 
-  const toggleDependency = (taskId: string) => {
-    setDependencies((prev) =>
-      prev.includes(taskId) ? prev.filter((id) => id !== taskId) : [...prev, taskId],
-    );
-  };
-
   const toggleSubteam = (subteamName: string) => {
     setSelectedSubteams((prev) =>
       prev.includes(subteamName)
@@ -219,7 +209,6 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
         status,
         progress_percent:
           status === 'done' ? 100 : status === 'not_started' ? 0 : Math.min(99, Math.max(1, progress)),
-        dependencies,
       });
       onClose();
     } catch (err) {
@@ -228,8 +217,6 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
       setSaving(false);
     }
   };
-
-  const availableDeps = allSeasonTasks.filter((t) => t.id !== initialTask?.id);
 
   return (
     <div
@@ -523,36 +510,6 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
               profiles={profiles}
               onChange={setAssignees}
             />
-          </div>
-
-          {/* Dependencies */}
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-              Dependencies (Tasks that must finish before this task)
-            </label>
-            {availableDeps.length === 0 ? (
-              <p className="text-xs text-[var(--text-muted)]">No other tasks in this season yet.</p>
-            ) : (
-              <div className="max-h-32 overflow-y-auto p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {availableDeps.map((t) => (
-                  <label
-                    key={t.id}
-                    className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-[var(--bg-surface)] text-xs cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={dependencies.includes(t.id)}
-                      onChange={() => toggleDependency(t.id)}
-                      className="accent-red-600 rounded"
-                    />
-                    <span className="font-mono-tabular text-[var(--text-muted)] shrink-0">
-                      {t.computed_wbs}
-                    </span>
-                    <span className="truncate">{t.name}</span>
-                  </label>
-                ))}
-              </div>
-            )}
           </div>
 
           {/* Notes */}

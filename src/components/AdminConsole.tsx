@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -13,20 +13,30 @@ import {
   Plus,
   RotateCcw,
   Save,
+  Search,
   ShieldAlert,
   Trash2,
+  UserX,
   Users,
   X,
 } from 'lucide-react';
 import {
   DEFAULT_SUBTEAMS,
   SUBTEAM_MIGRATION_SQL,
+  isSubteamParticipant,
   normalizeSubteamList,
 } from '../lib/subteams';
 import { getSupabaseClient } from '../lib/supabase';
 import { formatTimestamp } from '../lib/wbs';
-import type { ActivityLog, Profile } from '../types/taskcat';
+import type { ActivityLog, ParticipantRef, Profile, Task } from '../types/taskcat';
 import { AvatarCircle } from './AvatarChip';
+
+interface WriteInSummary {
+  id: string;
+  name: string;
+  taskCount: number;
+  seasons: string[];
+}
 
 interface AdminConsoleProps {
   currentUser: Profile;
@@ -45,9 +55,15 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [unlockedKey, setUnlockedKey] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<Profile[]>([]);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
+  const [adminTasks, setAdminTasks] = useState<
+    Array<Pick<Task, 'id' | 'season_id' | 'name' | 'managers' | 'assignees'>>
+  >([]);
+  const [seasonNameMap, setSeasonNameMap] = useState<Map<string, string>>(() => new Map());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [activeView, setActiveView] = useState<'accounts' | 'subteams' | 'logs'>('accounts');
+  const [activeView, setActiveView] = useState<'accounts' | 'writeins' | 'subteams' | 'logs'>(
+    'accounts',
+  );
 
   // Sub-team editor state
   const [draftSubteams, setDraftSubteams] = useState<string[]>(subteamOptions);
@@ -63,6 +79,12 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [savingMemberSubteams, setSavingMemberSubteams] = useState(false);
   const [accountStatusMsg, setAccountStatusMsg] = useState('');
 
+  // Write-in names management state
+  const [writeInSearch, setWriteInSearch] = useState('');
+  const [deletingWriteIn, setDeletingWriteIn] = useState<WriteInSummary | null>(null);
+  const [removingWriteIn, setRemovingWriteIn] = useState(false);
+  const [writeInStatusMsg, setWriteInStatusMsg] = useState('');
+
   useEffect(() => {
     setDraftSubteams(subteamOptions);
   }, [subteamOptions]);
@@ -71,9 +93,11 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    const [accRes, logRes] = await Promise.all([
+    const [accRes, logRes, taskRes, seasonRes] = await Promise.all([
       supabase.rpc('admin_list_accounts', { admin_passkey: key }),
       supabase.rpc('admin_get_all_activity_logs', { admin_passkey: key, limit_count: 250 }),
+      supabase.from('tasks').select('id, season_id, name, managers, assignees'),
+      supabase.from('seasons').select('id, name'),
     ]);
 
     if (accRes.error) throw new Error(accRes.error.message);
@@ -81,7 +105,64 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
     setAccounts((accRes.data || []) as Profile[]);
     setLogs((logRes.data || []) as ActivityLog[]);
+    if (taskRes.data) {
+      setAdminTasks(
+        taskRes.data as Array<Pick<Task, 'id' | 'season_id' | 'name' | 'managers' | 'assignees'>>,
+      );
+    }
+    if (seasonRes.data) {
+      const sMap = new Map<string, string>();
+      for (const s of seasonRes.data as Array<{ id: string; name: string }>) {
+        sMap.set(s.id, s.name);
+      }
+      setSeasonNameMap(sMap);
+    }
   };
+
+  const writeInEntries: WriteInSummary[] = useMemo(() => {
+    const byId = new Map<
+      string,
+      { id: string; name: string; taskIds: Set<string>; seasons: Set<string> }
+    >();
+
+    for (const t of adminTasks) {
+      const sName = seasonNameMap.get(t.season_id) || 'Season';
+      for (const part of [...(t.managers || []), ...(t.assignees || [])]) {
+        if (!part.is_manual || isSubteamParticipant(part)) continue;
+        const existing = byId.get(part.id);
+        if (existing) {
+          existing.taskIds.add(t.id);
+          existing.seasons.add(sName);
+        } else {
+          byId.set(part.id, {
+            id: part.id,
+            name: part.name,
+            taskIds: new Set([t.id]),
+            seasons: new Set([sName]),
+          });
+        }
+      }
+    }
+
+    return Array.from(byId.values())
+      .map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        taskCount: entry.taskIds.size,
+        seasons: Array.from(entry.seasons).sort((a, b) => a.localeCompare(b)),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [adminTasks, seasonNameMap]);
+
+  const filteredWriteIns = useMemo(() => {
+    const q = writeInSearch.trim().toLowerCase();
+    if (!q) return writeInEntries;
+    return writeInEntries.filter(
+      (w) =>
+        w.name.toLowerCase().includes(q) ||
+        w.seasons.some((s) => s.toLowerCase().includes(q)),
+    );
+  }, [writeInEntries, writeInSearch]);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -269,6 +350,80 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     }
   };
 
+  const handleConfirmDeleteWriteIn = async () => {
+    if (!unlockedKey || !deletingWriteIn) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    setError('');
+    setWriteInStatusMsg('');
+    setRemovingWriteIn(true);
+    try {
+      const { error: rpcErr } = await supabase.rpc('admin_delete_write_in_name', {
+        admin_passkey: unlockedKey,
+        target_id: deletingWriteIn.id,
+        target_name: deletingWriteIn.name,
+      });
+
+      if (rpcErr) {
+        const msg = rpcErr.message || '';
+        const isMissingFn =
+          msg.toLowerCase().includes('admin_delete_write_in_name') ||
+          msg.toLowerCase().includes('schema cache');
+
+        if (!isMissingFn) {
+          setError(msg || 'Could not remove write-in name.');
+          return;
+        }
+
+        // Safe fallback if admin_delete_write_in_name RPC hasn't been run in SQL Editor yet
+        const keepFilter = (p: ParticipantRef) =>
+          !(p.id === deletingWriteIn.id && p.is_manual && !isSubteamParticipant(p));
+
+        const tasksToUpdate = adminTasks.filter(
+          (t) =>
+            (t.managers || []).some((p) => !keepFilter(p)) ||
+            (t.assignees || []).some((p) => !keepFilter(p)),
+        );
+
+        await Promise.all(
+          tasksToUpdate.map((t) =>
+            supabase
+              .from('tasks')
+              .update({
+                managers: (t.managers || []).filter(keepFilter),
+                assignees: (t.assignees || []).filter(keepFilter),
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', t.id),
+          ),
+        );
+
+        await supabase.from('activity_logs').insert({
+          user_id: currentUser.id,
+          actor_name: currentUser.display_name,
+          action_type: 'admin_delete_write_in',
+          summary: `Deleted write-in name "${deletingWriteIn.name}" from ${tasksToUpdate.length} tasks`,
+          details: {
+            target_id: deletingWriteIn.id,
+            target_name: deletingWriteIn.name,
+            tasks_updated: tasksToUpdate.length,
+          },
+        });
+      }
+
+      const deletedName = deletingWriteIn.name;
+      setDeletingWriteIn(null);
+      await loadAdminData(unlockedKey);
+      await onRefreshProfiles();
+      setWriteInStatusMsg(`Removed write-in name "${deletedName}" from all tasks.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete write-in name.');
+    } finally {
+      setRemovingWriteIn(false);
+    }
+  };
+
   const handleCopyMigrationSql = async () => {
     try {
       await navigator.clipboard.writeText(SUBTEAM_MIGRATION_SQL);
@@ -353,6 +508,18 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           >
             <Users className="w-3.5 h-3.5" />
             Accounts ({accounts.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('writeins')}
+            className={`btn-alive px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
+              activeView === 'writeins'
+                ? 'bg-red-600 text-white'
+                : 'text-[var(--text-secondary)]'
+            }`}
+          >
+            <UserX className="w-3.5 h-3.5" />
+            Write-In Names ({writeInEntries.length})
           </button>
           <button
             type="button"
@@ -635,6 +802,93 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             )}
           </div>
         </div>
+      ) : activeView === 'writeins' ? (
+        <div className="space-y-4">
+          <div className="surface-card rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold">Write-In Names</h2>
+              <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                Names manually typed onto tasks without a registered account. Deleting one removes
+                it from all assigned tasks and managers.
+              </p>
+            </div>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={writeInSearch}
+                onChange={(e) => setWriteInSearch(e.target.value)}
+                placeholder="Search write-in names..."
+                className="pl-8 pr-3 py-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs focus:outline-none focus:border-red-500 w-56"
+              />
+            </div>
+          </div>
+
+          {writeInStatusMsg && (
+            <div className="text-xs text-emerald-500 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-4 py-2.5">
+              {writeInStatusMsg}
+            </div>
+          )}
+
+          <div className="surface-card rounded-2xl overflow-hidden">
+            {filteredWriteIns.length === 0 ? (
+              <div className="py-12 text-center text-xs text-[var(--text-muted)]">
+                {writeInEntries.length === 0
+                  ? 'No write-in names are currently assigned to any tasks.'
+                  : 'No write-in names match your search.'}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse min-w-[640px]">
+                  <thead>
+                    <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 text-[11px] font-semibold text-[var(--text-muted)]">
+                      <th className="py-3 px-4">Write-In Name</th>
+                      <th className="py-3 px-4">Tasks</th>
+                      <th className="py-3 px-4">Seasons</th>
+                      <th className="py-3 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-hairline)] text-xs">
+                    {filteredWriteIns.map((entry) => (
+                      <tr key={entry.id} className="hover:bg-[var(--bg-elevated)]/40">
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-2.5">
+                            <AvatarCircle
+                              participant={{
+                                id: entry.id,
+                                name: entry.name,
+                                avatar_url: null,
+                                is_manual: true,
+                              }}
+                              size="sm"
+                            />
+                            <span className="font-semibold">{entry.name}</span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 font-mono-tabular text-[var(--text-secondary)]">
+                          {entry.taskCount} {entry.taskCount === 1 ? 'task' : 'tasks'}
+                        </td>
+                        <td className="py-3 px-4 text-[var(--text-secondary)]">
+                          {entry.seasons.join(', ')}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setDeletingWriteIn(entry)}
+                            className="btn-alive px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 bg-red-600/15 text-red-500 border border-red-600/30 hover:bg-red-600 hover:text-white"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
       ) : (
         <div className="surface-card rounded-2xl p-5 divide-y divide-[var(--border-hairline)]">
           {logs.length === 0 ? (
@@ -772,6 +1026,45 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           </div>
         );
       })()}
+
+      {deletingWriteIn && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+          onClick={() => !removingWriteIn && setDeletingWriteIn(null)}
+        >
+          <div
+            className="w-full max-w-sm surface-card rounded-2xl p-6 animate-modal-pop space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-bold text-red-500">Delete Write-In Name?</h3>
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              This will remove <strong>{deletingWriteIn.name}</strong> from{' '}
+              <span className="font-mono-tabular">{deletingWriteIn.taskCount}</span>{' '}
+              {deletingWriteIn.taskCount === 1 ? 'task' : 'tasks'} across{' '}
+              {deletingWriteIn.seasons.join(', ')}. This cannot be undone.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={removingWriteIn}
+                onClick={() => setDeletingWriteIn(null)}
+                className="btn-alive px-4 py-2 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={removingWriteIn}
+                onClick={handleConfirmDeleteWriteIn}
+                className="btn-alive px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {removingWriteIn ? 'Deleting...' : 'Delete Name'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -91,8 +91,17 @@ export const TaskChatPopup: React.FC<{
   profiles?: Profile[];
   allSeasonTasks?: ComputedTask[];
   onSelectParticipant?: (participant: ParticipantRef) => void;
+  onMessageSent?: () => void;
   onClose: () => void;
-}> = ({ task, currentUser, profiles = [], allSeasonTasks = [], onSelectParticipant, onClose }) => {
+}> = ({
+  task,
+  currentUser,
+  profiles = [],
+  allSeasonTasks = [],
+  onSelectParticipant,
+  onMessageSent,
+  onClose,
+}) => {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
@@ -128,6 +137,7 @@ export const TaskChatPopup: React.FC<{
           currentUser={currentUser}
           profiles={profiles}
           allSeasonTasks={allSeasonTasks}
+          onMessageSent={onMessageSent ? () => onMessageSent() : undefined}
           onSelectCandidateProfile={
             onSelectParticipant
               ? (cand) =>

@@ -6,9 +6,6 @@ import {
   CalendarCog,
   ChevronDown,
   ChevronRight,
-  Eye,
-  EyeOff,
-  GitBranch,
   Plus,
   Trash2,
   X,
@@ -67,7 +64,6 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
   onRefreshData,
 }) => {
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
-  const [showDependencies, setShowDependencies] = useState(true);
   const [showTodayLine, setShowTodayLine] = useState<boolean>(
     () => localStorage.getItem('taskcat_gantt_show_today') !== 'false',
   );
@@ -142,16 +138,12 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
     return list;
   }, [sortedGroups, computedByGroup, collapsedIds]);
 
-  // Compute bar segments for tasks (supporting non-contiguous days) & SVG dependency connectors
+  // Compute bar segments for tasks (supporting non-contiguous days)
   const barGeometryByTaskId = useMemo(() => {
     const map = new Map<
       string,
       {
         segments: { left: number; width: number; startIdx: number; endIdx: number }[];
-        minLeft: number;
-        maxRight: number;
-        rowIndex: number;
-        centerY: number;
       }
     >();
     if (!timelineStart || allDays.length === 0) return map;
@@ -197,11 +189,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
         width: (segEnd - segStart + 1) * DAY_WIDTH,
       });
 
-      const minLeft = segments[0].left;
-      const lastSeg = segments[segments.length - 1];
-      const maxRight = lastSeg.left + lastSeg.width;
-      const centerY = rowIndex * ROW_HEIGHT + ROW_HEIGHT / 2;
-      map.set(t.id, { segments, minLeft, maxRight, rowIndex, centerY });
+      map.set(t.id, { segments });
     });
 
     return map;
@@ -281,7 +269,6 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
 
   const totalTimelineWidth = Math.max(400, allDays.length * DAY_WIDTH);
   const totalRowsHeight = Math.max(120, rows.length * ROW_HEIGHT);
-  const taskById = new Map(allComputedTasks.map((t) => [t.id, t]));
 
   return (
     <div className="space-y-4">
@@ -290,7 +277,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
         <div>
           <h2 className="text-lg font-bold">Season Gantt Timeline</h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Click any bar to inspect task details · Toggle dependency connectors or customize week dates.
+            Click any bar to inspect task details or customize week dates.
           </p>
         </div>
 
@@ -306,19 +293,6 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
           >
             <Calendar className="w-3.5 h-3.5" />
             {showTodayLine ? 'Hide Today' : 'Show Today'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowDependencies((v) => !v)}
-            className={`btn-alive px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ${
-              showDependencies
-                ? 'bg-red-600/15 border-red-500 text-red-500'
-                : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)]'
-            }`}
-          >
-            {showDependencies ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-            {showDependencies ? 'Hide Dependencies' : 'Show Dependencies'}
           </button>
 
           <button
@@ -439,59 +413,6 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                         Today
                       </span>
                     </div>
-                  )}
-
-                  {/* SVG Dependency Arrows Layer */}
-                  {showDependencies && (
-                    <svg
-                      className="absolute top-0 pointer-events-none z-10"
-                      style={{ left: `${LABEL_COL_WIDTH}px` }}
-                      width={totalTimelineWidth}
-                      height={totalRowsHeight}
-                    >
-                      <defs>
-                        <marker
-                          id="gantt-arrow"
-                          markerWidth="7"
-                          markerHeight="7"
-                          refX="6"
-                          refY="3.5"
-                          orient="auto"
-                        >
-                          <polygon points="0 0, 7 3.5, 0 7" fill="#EF4444" />
-                        </marker>
-                      </defs>
-
-                      {rows.map((row) => {
-                        if (row.kind !== 'task') return null;
-                        const targetGeo = barGeometryByTaskId.get(row.task.id);
-                        if (!targetGeo || !row.task.dependencies?.length) return null;
-
-                        return row.task.dependencies.map((depId) => {
-                          const srcGeo = barGeometryByTaskId.get(depId);
-                          if (!srcGeo) return null;
-
-                          const x1 = srcGeo.maxRight;
-                          const y1 = srcGeo.centerY;
-                          const x2 = targetGeo.minLeft;
-                          const y2 = targetGeo.centerY;
-                          const dx = Math.max(24, Math.abs(x2 - x1) * 0.45);
-                          const path = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-
-                          return (
-                            <path
-                              key={`${depId}->${row.task.id}`}
-                              d={path}
-                              fill="none"
-                              stroke="#EF4444"
-                              strokeWidth="1.6"
-                              strokeOpacity="0.85"
-                              markerEnd="url(#gantt-arrow)"
-                            />
-                          );
-                        });
-                      })}
-                    </svg>
                   )}
 
                   {/* Interactive Rows */}
@@ -691,24 +612,6 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                     onSelectParticipant={setSelectedParticipant}
                   />
                 </div>
-              </div>
-
-              <div>
-                <div className="flex items-center gap-1.5 text-[var(--text-muted)] font-semibold mb-1">
-                  <GitBranch className="w-3.5 h-3.5 text-red-500" />
-                  <span>Dependencies</span>
-                </div>
-                <p className="text-[var(--text-secondary)]">
-                  {selectedTask.dependencies?.length
-                    ? selectedTask.dependencies
-                        .map((id) => {
-                          const dep = taskById.get(id);
-                          return dep ? `${dep.computed_wbs} ${dep.name}` : null;
-                        })
-                        .filter(Boolean)
-                        .join(', ')
-                    : 'No predecessor dependencies'}
-                </p>
               </div>
 
               <div>

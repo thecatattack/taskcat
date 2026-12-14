@@ -49,6 +49,7 @@ interface TaskChartTabProps {
   profileMap: Map<string, Profile>;
   currentUser: Profile;
   activityLogs: ActivityLog[];
+  chatCountByTaskId?: Map<string, number>;
   onRefreshData: () => Promise<void>;
 }
 
@@ -65,6 +66,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   profileMap,
   currentUser,
   activityLogs,
+  chatCountByTaskId,
   onRefreshData,
 }) => {
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
@@ -93,10 +95,9 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   const visibleCols = new Set<ColumnKey>(
     season.visible_columns?.length
       ? season.visible_columns
-      : ['wbs', 'name', 'managers', 'assignees', 'start_date', 'end_date', 'status', 'dependencies'],
+      : ['wbs', 'name', 'managers', 'assignees', 'start_date', 'end_date', 'status'],
   );
 
-  const taskNameById = new Map(allComputedTasks.map((t) => [t.id, t]));
   const sortedGroups = [...groups].sort((a, b) => a.sort_order - b.sort_order);
 
   const toggleCollapse = (taskId: string) => {
@@ -230,7 +231,6 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
           end_date: payload.end_date,
           status: payload.status,
           progress_percent: payload.progress_percent,
-          dependencies: payload.dependencies,
           sort_order: siblingCount,
           created_by: currentUser.id,
         })
@@ -256,7 +256,6 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
           end_date: payload.end_date,
           status: payload.status,
           progress_percent: payload.progress_percent,
-          dependencies: payload.dependencies,
           updated_at: new Date().toISOString(),
         })
         .eq('id', taskModal.task.id);
@@ -419,9 +418,6 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                             <th className="py-2.5 px-3">Assigned Days</th>
                           )}
                           {visibleCols.has('status') && <th className="py-2.5 px-3">Status</th>}
-                          {visibleCols.has('dependencies') && (
-                            <th className="py-2.5 px-3">Dependencies</th>
-                          )}
                           <th className="py-2.5 px-3 text-right">Actions</th>
                         </tr>
                       </thead>
@@ -539,17 +535,6 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                 </td>
                               )}
 
-                              {visibleCols.has('dependencies') && (
-                                <td className="py-2.5 px-3 font-mono-tabular text-[var(--text-muted)]">
-                                  {task.dependencies && task.dependencies.length > 0
-                                    ? task.dependencies
-                                        .map((id) => taskNameById.get(id)?.computed_wbs)
-                                        .filter(Boolean)
-                                        .join(', ') || 'None'
-                                    : 'None'}
-                                </td>
-                              )}
-
                               <td className="py-2.5 px-3">
                                 <div className="flex items-center justify-end gap-1">
                                   <button
@@ -576,14 +561,27 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                   >
                                     <StickyNote className="w-3.5 h-3.5" />
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setChatTask(task)}
-                                    className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-red-500"
-                                    title="Task Chat"
-                                  >
-                                    <MessageSquare className="w-3.5 h-3.5" />
-                                  </button>
+                                  {(() => {
+                                    const chatCount = chatCountByTaskId?.get(task.id) || 0;
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => setChatTask(task)}
+                                        className={`btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] ${
+                                          chatCount > 0
+                                            ? 'text-red-500'
+                                            : 'text-[var(--text-muted)] hover:text-red-500'
+                                        }`}
+                                        title={
+                                          chatCount > 0
+                                            ? `Task Chat (${chatCount} ${chatCount === 1 ? 'message' : 'messages'})`
+                                            : 'Task Chat'
+                                        }
+                                      >
+                                        <MessageSquare className="w-3.5 h-3.5" />
+                                      </button>
+                                    );
+                                  })()}
                                   <button
                                     type="button"
                                     onClick={() => setActivityTask(task)}
@@ -720,7 +718,6 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
           groups={sortedGroups}
           weeks={weeks}
           subteamOptions={subteamOptions}
-          allSeasonTasks={allComputedTasks}
           currentUser={currentUser}
           profiles={profiles}
           onSave={handleSaveTask}
@@ -743,6 +740,9 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
           profiles={profiles}
           allSeasonTasks={allComputedTasks}
           onSelectParticipant={setSelectedParticipant}
+          onMessageSent={() => {
+            void onRefreshData();
+          }}
           onClose={() => setChatTask(null)}
         />
       )}

@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS public.seasons (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
-  visible_columns JSONB NOT NULL DEFAULT '["wbs","name","managers","assignees","start_date","end_date","status","dependencies"]'::jsonb,
+  visible_columns JSONB NOT NULL DEFAULT '["wbs","name","managers","assignees","start_date","status"]'::jsonb,
   overview_preset TEXT NOT NULL DEFAULT 'executive',
   overview_widgets JSONB NOT NULL DEFAULT '["progress","status_pie","group_bar","workload_bar"]'::jsonb,
   created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
@@ -554,6 +554,76 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.admin_delete_write_in_name(
+  admin_passkey TEXT,
+  target_id TEXT,
+  target_name TEXT DEFAULT NULL
+)
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_actor TEXT;
+  v_count INTEGER := 0;
+BEGIN
+  IF NOT public.verify_admin_passkey(admin_passkey) THEN
+    RAISE EXCEPTION 'Invalid admin passkey or unauthorized session.';
+  END IF;
+
+  IF target_id IS NULL OR target_id NOT LIKE 'manual:%' THEN
+    RAISE EXCEPTION 'Only write-in manual entries can be deleted.';
+  END IF;
+
+  UPDATE public.tasks
+  SET managers = COALESCE(
+        (
+          SELECT jsonb_agg(elem)
+          FROM jsonb_array_elements(COALESCE(managers, '[]'::jsonb)) AS elem
+          WHERE NOT (
+            (elem->>'id') = target_id
+            AND COALESCE(elem->>'kind', '') <> 'subteam'
+          )
+        ),
+        '[]'::jsonb
+      ),
+      assignees = COALESCE(
+        (
+          SELECT jsonb_agg(elem)
+          FROM jsonb_array_elements(COALESCE(assignees, '[]'::jsonb)) AS elem
+          WHERE NOT (
+            (elem->>'id') = target_id
+            AND COALESCE(elem->>'kind', '') <> 'subteam'
+          )
+        ),
+        '[]'::jsonb
+      ),
+      updated_at = NOW()
+  WHERE EXISTS (
+    SELECT 1
+    FROM jsonb_array_elements(COALESCE(managers, '[]'::jsonb) || COALESCE(assignees, '[]'::jsonb)) AS elem
+    WHERE (elem->>'id') = target_id
+      AND COALESCE(elem->>'kind', '') <> 'subteam'
+  );
+
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+
+  SELECT display_name INTO v_actor FROM public.profiles WHERE id = auth.uid();
+
+  INSERT INTO public.activity_logs (user_id, actor_name, action_type, summary, details)
+  VALUES (
+    auth.uid(),
+    COALESCE(v_actor, 'Admin'),
+    'admin_delete_write_in',
+    'Deleted write-in name "' || COALESCE(NULLIF(TRIM(target_name), ''), target_id) || '" from ' || v_count || ' tasks',
+    jsonb_build_object('target_id', target_id, 'target_name', target_name, 'tasks_updated', v_count)
+  );
+
+  RETURN v_count;
+END;
+$$;
+
 GRANT EXECUTE ON FUNCTION public.verify_team_passkey(TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.verify_admin_passkey(TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_list_accounts(TEXT) TO authenticated;
@@ -561,6 +631,7 @@ GRANT EXECUTE ON FUNCTION public.admin_set_user_ban(TEXT, UUID, BOOLEAN) TO auth
 GRANT EXECUTE ON FUNCTION public.admin_get_all_activity_logs(TEXT, INTEGER) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_set_subteams(TEXT, JSONB) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_set_user_subteams(TEXT, UUID, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_delete_write_in_name(TEXT, TEXT, TEXT) TO authenticated;
 
 -- 7. Enable Supabase Realtime Safely
 DO $$

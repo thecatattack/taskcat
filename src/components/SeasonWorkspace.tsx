@@ -48,7 +48,6 @@ const COLUMN_OPTIONS: { key: ColumnKey; label: string }[] = [
   { key: 'assignees', label: 'Assigned To' },
   { key: 'start_date', label: 'Assigned Days' },
   { key: 'status', label: 'Status' },
-  { key: 'dependencies', label: 'Dependencies' },
 ];
 
 export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
@@ -67,6 +66,9 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
   const [tasks, setTasks] = useState<Task[]>([]);
   const [weeks, setWeeks] = useState<GanttWeek[]>([]);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
+  const [chatCountByTaskId, setChatCountByTaskId] = useState<Map<string, number>>(
+    () => new Map(),
+  );
   const [loading, setLoading] = useState(true);
 
   const [showEditSeason, setShowEditSeason] = useState(false);
@@ -80,7 +82,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    const [sRes, gRes, tRes, wRes, lRes] = await Promise.all([
+    const [sRes, gRes, tRes, wRes, lRes, cRes] = await Promise.all([
       supabase.from('seasons').select('*').eq('id', seasonId).single(),
       supabase.from('task_groups').select('*').eq('season_id', seasonId).order('sort_order'),
       supabase.from('tasks').select('*').eq('season_id', seasonId).order('sort_order'),
@@ -91,6 +93,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
         .eq('season_id', seasonId)
         .order('created_at', { ascending: false })
         .limit(200),
+      supabase.from('task_chat_messages').select('task_id').eq('season_id', seasonId),
     ]);
 
     if (sRes.data) setSeason(sRes.data as Season);
@@ -98,6 +101,13 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
     if (tRes.data) setTasks(tRes.data as Task[]);
     if (wRes.data) setWeeks(wRes.data as GanttWeek[]);
     if (lRes.data) setLogs(lRes.data as ActivityLog[]);
+    if (cRes.data) {
+      const counts = new Map<string, number>();
+      for (const row of cRes.data as Array<{ task_id: string }>) {
+        counts.set(row.task_id, (counts.get(row.task_id) || 0) + 1);
+      }
+      setChatCountByTaskId(counts);
+    }
     setLoading(false);
   }, [seasonId]);
 
@@ -128,6 +138,11 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'activity_logs', filter: `season_id=eq.${seasonId}` },
+        () => loadSeasonBundle(),
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'task_chat_messages', filter: `season_id=eq.${seasonId}` },
         () => loadSeasonBundle(),
       )
       .subscribe();
@@ -187,7 +202,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
     const current = new Set<ColumnKey>(
       season.visible_columns?.length
         ? season.visible_columns
-        : ['wbs', 'name', 'managers', 'assignees', 'start_date', 'status', 'dependencies'],
+        : ['wbs', 'name', 'managers', 'assignees', 'start_date', 'status'],
     );
     if (col === 'start_date') {
       const hasDays = current.has('start_date') || current.has('end_date');
@@ -357,6 +372,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           profileMap={profileMap}
           currentUser={currentUser}
           activityLogs={logs}
+          chatCountByTaskId={chatCountByTaskId}
           onRefreshData={loadSeasonBundle}
         />
       )}

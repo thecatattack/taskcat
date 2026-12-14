@@ -9,8 +9,7 @@ export type ColumnKey =
   | 'assignees'
   | 'start_date'
   | 'end_date'
-  | 'status'
-  | 'dependencies';
+  | 'status';
 
 export type OverviewPreset = 'executive' | 'progress-focus' | 'workload-risk' | 'custom';
 export type OverviewWidgetKey = 'progress' | 'status_pie' | 'group_bar' | 'workload_bar';
@@ -71,7 +70,6 @@ export interface Task {
   end_date: string | null;
   status: TaskStatus;
   progress_percent: number;
-  dependencies: string[];
   sort_order: number;
   created_by: string | null;
   created_at: string;
