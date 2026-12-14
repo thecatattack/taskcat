@@ -705,6 +705,9 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
         <TaskChatPopup
           task={chatTask}
           currentUser={currentUser}
+          profiles={profiles}
+          allSeasonTasks={allComputedTasks}
+          onSelectParticipant={setSelectedParticipant}
           onClose={() => setChatTask(null)}
         />
       )}

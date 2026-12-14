@@ -1,15 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { History, MessageSquare, Send, StickyNote, X } from 'lucide-react';
-import { getSupabaseClient } from '../lib/supabase';
+import React, { useState } from 'react';
+import { History, MessageSquare, StickyNote, X } from 'lucide-react';
 import { formatShortDate, formatTimestamp } from '../lib/wbs';
 import type {
   ActivityLog,
   ComputedTask,
   ParticipantRef,
   Profile,
-  TaskChatMessage,
 } from '../types/taskcat';
 import { AvatarCircle } from './AvatarChip';
+import { TaskChatThread } from './TaskChatThread';
 
 /* 1. Task Notes Popup */
 export const TaskNotesPopup: React.FC<{
@@ -89,107 +88,11 @@ export const TaskNotesPopup: React.FC<{
 export const TaskChatPopup: React.FC<{
   task: ComputedTask;
   currentUser: Profile;
+  profiles?: Profile[];
+  allSeasonTasks?: ComputedTask[];
+  onSelectParticipant?: (participant: ParticipantRef) => void;
   onClose: () => void;
-}> = ({ task, currentUser, onClose }) => {
-  const [messages, setMessages] = useState<TaskChatMessage[]>([]);
-  const [text, setText] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [sending, setSending] = useState(false);
-  const endRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const supabase = getSupabaseClient();
-    if (!supabase) return;
-
-    let active = true;
-    const load = async () => {
-      const { data } = await supabase
-        .from('task_chat_messages')
-        .select('*')
-        .eq('task_id', task.id)
-        .order('created_at', { ascending: true });
-      if (active && data) {
-        setMessages(data as TaskChatMessage[]);
-      }
-      if (active) setLoading(false);
-    };
-    load();
-
-    const channel = supabase
-      .channel(`task-chat-${task.id}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'task_chat_messages',
-          filter: `task_id=eq.${task.id}`,
-        },
-        (payload) => {
-          const incoming = payload.new as TaskChatMessage;
-          setMessages((prev) =>
-            prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming],
-          );
-        },
-      )
-      .subscribe();
-
-    return () => {
-      active = false;
-      supabase.removeChannel(channel);
-    };
-  }, [task.id]);
-
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
-
-  const handleSend = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = text.trim();
-    if (!clean) return;
-    const supabase = getSupabaseClient();
-    if (!supabase) return;
-
-    setSending(true);
-    try {
-      const { data } = await supabase
-        .from('task_chat_messages')
-        .insert({
-          season_id: task.season_id,
-          task_id: task.id,
-          user_id: currentUser.id,
-          sender_name: currentUser.display_name,
-          sender_avatar: currentUser.avatar_url,
-          message: clean,
-        })
-        .select('*')
-        .single();
-
-      if (data) {
-        setMessages((prev) =>
-          prev.some((m) => m.id === (data as TaskChatMessage).id)
-            ? prev
-            : [...prev, data as TaskChatMessage],
-        );
-      }
-
-      await supabase.from('activity_logs').insert({
-        season_id: task.season_id,
-        task_id: task.id,
-        user_id: currentUser.id,
-        actor_name: currentUser.display_name,
-        action_type: 'task_chat',
-        summary: `Sent chat message on ${task.computed_wbs} ${task.name}`,
-        details: { preview: clean.slice(0, 80) },
-      });
-
-      setText('');
-    } finally {
-      setSending(false);
-    }
-  };
-
+}> = ({ task, currentUser, profiles = [], allSeasonTasks = [], onSelectParticipant, onClose }) => {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
@@ -206,7 +109,9 @@ export const TaskChatPopup: React.FC<{
               <h3 className="text-sm font-bold truncate">
                 {task.computed_wbs} {task.name}
               </h3>
-              <p className="text-[11px] text-[var(--text-muted)]">Live Task Discussion</p>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Live Task Discussion · Type @username to tag
+              </p>
             </div>
           </div>
           <button
@@ -218,71 +123,23 @@ export const TaskChatPopup: React.FC<{
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-3">
-          {loading ? (
-            <div className="text-xs text-[var(--text-muted)] text-center py-8">Loading chat...</div>
-          ) : messages.length === 0 ? (
-            <div className="text-xs text-[var(--text-muted)] text-center py-10">
-              No messages yet. Start discussing blockers, specs, or CAD updates here.
-            </div>
-          ) : (
-            messages.map((msg) => {
-              const isMine = msg.user_id === currentUser.id;
-              return (
-                <div
-                  key={msg.id}
-                  className={`flex items-start gap-2.5 ${isMine ? 'flex-row-reverse' : ''}`}
-                >
-                  <AvatarCircle
-                    participant={{
-                      id: msg.user_id || msg.sender_name,
-                      name: msg.sender_name,
-                      avatar_url: msg.sender_avatar,
-                      is_manual: !msg.user_id,
-                    }}
-                    size="sm"
-                  />
-                  <div
-                    className={`max-w-[78%] rounded-2xl px-3.5 py-2 text-xs ${
-                      isMine
-                        ? 'bg-red-600 text-white'
-                        : 'bg-[var(--bg-elevated)] border border-[var(--border-hairline)]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 mb-0.5 opacity-80 text-[10px]">
-                      <span className="font-semibold">{msg.sender_name}</span>
-                      <span>·</span>
-                      <span className="font-mono-tabular">{formatTimestamp(msg.created_at)}</span>
-                    </div>
-                    <p className="whitespace-pre-wrap break-words leading-relaxed">{msg.message}</p>
-                  </div>
-                </div>
-              );
-            })
-          )}
-          <div ref={endRef} />
-        </div>
-
-        <form
-          onSubmit={handleSend}
-          className="p-3 border-t border-[var(--border-hairline)] flex items-center gap-2 bg-[var(--bg-elevated)]/40"
-        >
-          <input
-            type="text"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="Write a message..."
-            className="flex-1 px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm focus:outline-none focus:border-red-500"
-          />
-          <button
-            type="submit"
-            disabled={sending || !text.trim()}
-            className="btn-alive p-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white disabled:opacity-50"
-            aria-label="Send message"
-          >
-            <Send className="w-4 h-4" />
-          </button>
-        </form>
+        <TaskChatThread
+          task={task}
+          currentUser={currentUser}
+          profiles={profiles}
+          allSeasonTasks={allSeasonTasks}
+          onSelectCandidateProfile={
+            onSelectParticipant
+              ? (cand) =>
+                  onSelectParticipant({
+                    id: cand.id,
+                    name: cand.displayName,
+                    avatar_url: cand.avatarUrl,
+                    is_manual: Boolean(cand.isManual),
+                  })
+              : undefined
+          }
+        />
       </div>
     </div>
   );

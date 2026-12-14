@@ -129,6 +129,7 @@
         logs: [],
         collapsedIds: new Set(),
         showDeps: true,
+        showToday: localStorage.getItem('taskcat_gantt_show_today') !== 'false',
         themePreset: localStorage.getItem('taskcat_theme_preset') || 'carbon-diamond',
         colorMode: localStorage.getItem('taskcat_color_mode') || 'dark',
         adminKey: null,
@@ -487,6 +488,8 @@
         } else if (route.tab === 'gantt') {
           const sortedWeeks = [...state.weeks].sort((a, b) => a.sort_order - b.sort_order);
           const dayLetters = ['U','M','T','W','R','F','S'];
+          const nowD = new Date();
+          const todayIso = `${nowD.getFullYear()}-${String(nowD.getMonth() + 1).padStart(2, '0')}-${String(nowD.getDate()).padStart(2, '0')}`;
           const allDays = [];
           const wCols = sortedWeeks.map((w) => {
             const s = new Date(w.start_date + 'T00:00:00');
@@ -502,31 +505,42 @@
             }
             return { w, days };
           });
+          const todayIdx = allDays.findIndex((d) => d.iso === todayIso);
           tabHtml = `
-            <div class="surface-card rounded-2xl overflow-hidden">
-              <div class="overflow-x-auto">
-                <div style="min-width:${240 + allDays.length * 26}px">
-                  <div class="flex border-b border-[var(--border-hairline)] surface-elevated">
-                    <div class="w-[240px] shrink-0 p-3 text-xs font-bold border-r border-[var(--border-hairline)]">WBS / Task</div>
-                    <div class="flex">${wCols.map(({ w, days }) => `
-                      <div style="width:${days.length * 26}px" class="border-r border-[var(--border-hairline)] shrink-0">
-                        <div class="text-center py-1 text-[11px] font-bold border-b border-[var(--border-hairline)] truncate px-1">${esc(w.label)}</div>
-                        <div class="flex">${days.map((d) => `<div style="width:26px" class="text-center py-0.5 text-[10px] font-mono-tab text-[var(--text-muted)]">${d.letter}</div>`).join('')}</div>
-                      </div>
-                    `).join('')}</div>
+            <div class="space-y-3">
+              <div class="flex justify-end">
+                <button id="btn-toggle-today" class="btn-alive px-3 py-1.5 rounded-xl border text-xs font-semibold ${state.showToday ? 'bg-red-600/15 border-red-500 text-red-500' : 'surface-elevated text-[var(--text-secondary)]'}">
+                  ${state.showToday ? 'Hide Today' : 'Show Today'}
+                </button>
+              </div>
+              <div class="surface-card rounded-2xl overflow-hidden">
+                <div class="overflow-x-auto">
+                  <div class="relative" style="min-width:${240 + allDays.length * 26}px">
+                    <div class="flex border-b border-[var(--border-hairline)] surface-elevated">
+                      <div class="w-[240px] shrink-0 p-3 text-xs font-bold border-r border-[var(--border-hairline)]">WBS / Task</div>
+                      <div class="flex">${wCols.map(({ w, days }) => `
+                        <div style="width:${days.length * 26}px" class="border-r border-[var(--border-hairline)] shrink-0">
+                          <div class="text-center py-1 text-[11px] font-bold border-b border-[var(--border-hairline)] truncate px-1">${esc(w.label)}</div>
+                          <div class="flex">${days.map((d) => `<div style="width:26px" class="text-center py-0.5 text-[10px] font-mono-tab ${state.showToday && d.iso === todayIso ? 'bg-red-600 text-white font-bold' : 'text-[var(--text-muted)]'}">${d.letter}</div>`).join('')}</div>
+                        </div>
+                      `).join('')}</div>
+                    </div>
+                    <div class="relative">
+                      ${state.showToday && todayIdx >= 0 ? `<div style="left:${240 + todayIdx * 26 + 12}px" class="absolute top-0 bottom-0 w-[2px] bg-red-500 pointer-events-none z-20"><span class="absolute top-0 -translate-x-1/2 px-1 py-0.5 rounded-b bg-red-600 text-white text-[9px] font-mono-tab font-bold leading-none">Today</span></div>` : ''}
+                      ${allComputed.map((t) => {
+                        const sIdx = t.start_date ? allDays.findIndex((d) => d.iso === t.start_date) : -1;
+                        const eIdx = t.end_date ? allDays.findIndex((d) => d.iso === t.end_date) : sIdx;
+                        const grp = state.groups.find((g) => g.id === t.group_id);
+                        const bar = sIdx >= 0 ? `<div style="left:${sIdx * 26}px;width:${Math.max(1, (Math.max(sIdx, eIdx) - sIdx + 1)) * 26}px;background:${esc(grp?.color || '#DC2626')}" class="absolute top-1.5 bottom-1.5 rounded text-[10px] text-white px-1.5 flex items-center truncate">${esc(t.name)}</div>` : '';
+                        return `
+                          <div class="flex items-center h-9 border-b border-[var(--border-hairline)]/60">
+                            <div class="w-[240px] shrink-0 px-3 text-xs truncate border-r border-[var(--border-hairline)] font-mono-tab">${esc(t.computed_wbs)} <span class="font-sans">${esc(t.name)}</span></div>
+                            <div class="relative flex-1 h-full">${bar}</div>
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
                   </div>
-                  ${allComputed.map((t) => {
-                    const sIdx = t.start_date ? allDays.findIndex((d) => d.iso === t.start_date) : -1;
-                    const eIdx = t.end_date ? allDays.findIndex((d) => d.iso === t.end_date) : sIdx;
-                    const grp = state.groups.find((g) => g.id === t.group_id);
-                    const bar = sIdx >= 0 ? `<div style="left:${sIdx * 26}px;width:${Math.max(1, (Math.max(sIdx, eIdx) - sIdx + 1)) * 26}px;background:${esc(grp?.color || '#DC2626')}" class="absolute top-1.5 bottom-1.5 rounded text-[10px] text-white px-1.5 flex items-center truncate">${esc(t.name)}</div>` : '';
-                    return `
-                      <div class="flex items-center h-9 border-b border-[var(--border-hairline)]/60">
-                        <div class="w-[240px] shrink-0 px-3 text-xs truncate border-r border-[var(--border-hairline)] font-mono-tab">${esc(t.computed_wbs)} <span class="font-sans">${esc(t.name)}</span></div>
-                        <div class="relative flex-1 h-full">${bar}</div>
-                      </div>
-                    `;
-                  }).join('')}
                 </div>
               </div>
             </div>
@@ -833,6 +847,12 @@
               });
             }),
           );
+
+          document.getElementById('btn-toggle-today')?.addEventListener('click', () => {
+            state.showToday = !state.showToday;
+            localStorage.setItem('taskcat_gantt_show_today', String(state.showToday));
+            render();
+          });
 
           document.querySelectorAll('[data-del-task]').forEach((btn) =>
             btn.addEventListener('click', async () => {

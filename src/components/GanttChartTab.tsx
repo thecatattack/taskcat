@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Calendar,
   CalendarCog,
   ChevronDown,
   ChevronRight,
@@ -64,6 +65,9 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
 }) => {
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
   const [showDependencies, setShowDependencies] = useState(true);
+  const [showTodayLine, setShowTodayLine] = useState<boolean>(
+    () => localStorage.getItem('taskcat_gantt_show_today') !== 'false',
+  );
   const [selectedTask, setSelectedTask] = useState<ComputedTask | null>(null);
   const [selectedParticipant, setSelectedParticipant] = useState<ParticipantRef | null>(null);
 
@@ -109,6 +113,17 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
     allDays.forEach((d, idx) => map.set(d.dateStr, idx));
     return map;
   }, [allDays]);
+
+  const todayStr = formatISODate(new Date());
+  const todayIndex = dayIndexByDate.get(todayStr);
+
+  const toggleTodayLine = () => {
+    setShowTodayLine((prev) => {
+      const next = !prev;
+      localStorage.setItem('taskcat_gantt_show_today', String(next));
+      return next;
+    });
+  };
 
   // Flatten visible rows (groups + collapsible tasks)
   const rows: GanttRow[] = useMemo(() => {
@@ -253,6 +268,19 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={toggleTodayLine}
+            className={`btn-alive px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ${
+              showTodayLine
+                ? 'bg-red-600/15 border-red-500 text-red-500'
+                : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)]'
+            }`}
+          >
+            <Calendar className="w-3.5 h-3.5" />
+            {showTodayLine ? 'Hide Today' : 'Show Today'}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowDependencies((v) => !v)}
             className={`btn-alive px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ${
               showDependencies
@@ -321,16 +349,21 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                         </div>
                       </div>
                       <div className="flex">
-                        {days.map((d) => (
-                          <div
-                            key={d.dateStr}
-                            style={{ width: `${DAY_WIDTH}px` }}
-                            title={d.dateStr}
-                            className="text-center py-1 text-[10px] font-mono-tabular font-semibold text-[var(--text-muted)] border-r border-[var(--border-hairline)]/40 last:border-r-0"
-                          >
-                            {d.letter}
-                          </div>
-                        ))}
+                        {days.map((d) => {
+                          const isToday = showTodayLine && d.dateStr === todayStr;
+                          return (
+                            <div
+                              key={d.dateStr}
+                              style={{ width: `${DAY_WIDTH}px` }}
+                              title={isToday ? `${d.dateStr} (Today)` : d.dateStr}
+                              className={`text-center py-1 text-[10px] font-mono-tabular font-semibold border-r border-[var(--border-hairline)]/40 last:border-r-0 ${
+                                isToday ? 'bg-red-600 text-white' : 'text-[var(--text-muted)]'
+                              }`}
+                            >
+                              {d.letter}
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   ))}
@@ -358,10 +391,26 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                           d.isWeekEnd
                             ? 'border-[var(--border-hairline)]'
                             : 'border-[var(--border-hairline)]/30'
-                        }`}
+                        } ${showTodayLine && d.dateStr === todayStr ? 'bg-red-500/10' : ''}`}
                       />
                     ))}
                   </div>
+
+                  {/* Today Marker Bar */}
+                  {showTodayLine && todayIndex !== undefined && (
+                    <div
+                      aria-label="Today marker"
+                      className="absolute top-0 bottom-0 pointer-events-none z-20"
+                      style={{
+                        left: `${LABEL_COL_WIDTH + todayIndex * DAY_WIDTH + DAY_WIDTH / 2 - 1}px`,
+                      }}
+                    >
+                      <div className="w-[2px] h-full bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.6)]" />
+                      <span className="absolute top-0 -translate-x-1/2 px-1.5 py-0.5 rounded-b bg-red-600 text-white text-[9px] font-mono-tabular font-bold leading-none whitespace-nowrap">
+                        Today
+                      </span>
+                    </div>
+                  )}
 
                   {/* SVG Dependency Arrows Layer */}
                   {showDependencies && (

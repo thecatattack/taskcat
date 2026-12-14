@@ -1,21 +1,38 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { Ban, Moon, Shield, Sun } from 'lucide-react';
+import { Ban, Inbox, Moon, Shield, Sun } from 'lucide-react';
 import { AdminConsole } from './components/AdminConsole';
 import { AuthScreen } from './components/AuthScreen';
 import { AvatarCircle } from './components/AvatarChip';
 import { HomeSeasons } from './components/HomeSeasons';
+import { InboxView } from './components/InboxView';
 import { PasskeyGate } from './components/PasskeyGate';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import { SeasonWorkspace, type SeasonTabId } from './components/SeasonWorkspace';
 import { TaskCatLogo } from './components/TaskCatLogo';
+import {
+  CHAT_READ_EVENT,
+  doesMessageMentionUser,
+  getChatReadState,
+  getTaskReadCutoff,
+  isMessageAfterCutoff,
+  type ChatReadState,
+} from './lib/mentions';
 import { getSupabaseClient } from './lib/supabase';
-import type { ColorMode, Profile, Season, ThemePreset } from './types/taskcat';
+import type {
+  ColorMode,
+  Profile,
+  Season,
+  Task,
+  TaskChatMessage,
+  ThemePreset,
+} from './types/taskcat';
 
 type RouteState =
   | { view: 'passkey' }
   | { view: 'auth' }
   | { view: 'home' }
+  | { view: 'inbox'; taskId?: string }
   | { view: 'season'; seasonId: string; tab: SeasonTabId }
   | { view: 'admin' };
 
@@ -26,6 +43,7 @@ function parseHashRoute(passkeyVerified: boolean, hasSession: boolean): RouteSta
   if (!passkeyVerified) return { view: 'passkey' };
   if (!hasSession) return { view: 'auth' };
   if (parts[0] === 'admin') return { view: 'admin' };
+  if (parts[0] === 'inbox') return { view: 'inbox', taskId: parts[1] };
   if (parts[0] === 'season' && parts[1]) {
     const tabCandidate = parts[2] as SeasonTabId | undefined;
     const validTabs: SeasonTabId[] = ['overview', 'tasks', 'gantt', 'activity'];
@@ -53,6 +71,10 @@ export default function App() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [seasons, setSeasons] = useState<Season[]>([]);
   const [loadingSeasons, setLoadingSeasons] = useState(false);
+
+  const [recentMessages, setRecentMessages] = useState<TaskChatMessage[]>([]);
+  const [allTasksMeta, setAllTasksMeta] = useState<Pick<Task, 'id' | 'managers' | 'assignees'>[]>([]);
+  const [chatReadState, setChatReadState] = useState<ChatReadState>({ tasks: {} });
 
   const [themePreset, setThemePreset] = useState<ThemePreset>(
     () => (localStorage.getItem('taskcat_theme_preset') as ThemePreset) || 'carbon-diamond',
@@ -88,15 +110,22 @@ export default function App() {
 
     setLoadingSeasons(true);
     try {
-      const [meRes, profRes, seasRes] = await Promise.all([
+      const [meRes, profRes, seasRes, msgRes, taskRes] = await Promise.all([
         supabase.from('profiles').select('*').eq('id', userId).single(),
         supabase.from('profiles').select('*').order('display_name'),
         supabase.from('seasons').select('*').order('created_at', { ascending: false }),
+        supabase
+          .from('task_chat_messages')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(300),
+        supabase.from('tasks').select('id, managers, assignees'),
       ]);
 
       if (meRes.data) {
         const me = meRes.data as Profile;
         setCurrentUser(me);
+        setChatReadState(getChatReadState(me.id));
         if (me.theme_preset) setThemePreset(me.theme_preset);
         if (me.color_mode) setColorMode(me.color_mode);
 
@@ -113,6 +142,10 @@ export default function App() {
       }
       if (profRes.data) setProfiles(profRes.data as Profile[]);
       if (seasRes.data) setSeasons(seasRes.data as Season[]);
+      if (msgRes.data) setRecentMessages(msgRes.data as TaskChatMessage[]);
+      if (taskRes.data) {
+        setAllTasksMeta(taskRes.data as Pick<Task, 'id' | 'managers' | 'assignees'>[]);
+      }
     } finally {
       setLoadingSeasons(false);
     }
@@ -143,6 +176,8 @@ export default function App() {
         loadDirectoryAndSeasons(nextSession.user.id);
       } else {
         setCurrentUser(null);
+        setRecentMessages([]);
+        setAllTasksMeta([]);
       }
     });
 
@@ -150,6 +185,70 @@ export default function App() {
       sub.subscription.unsubscribe();
     };
   }, [loadDirectoryAndSeasons]);
+
+  // Global realtime listener for Inbox unread count & live @mention badges
+  useEffect(() => {
+    if (!currentUser || currentUser.is_banned) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    const syncRead = () => setChatReadState(getChatReadState(currentUser.id));
+    syncRead();
+    window.addEventListener(CHAT_READ_EVENT, syncRead);
+
+    const channel = supabase
+      .channel(`global-inbox-badge-${currentUser.id}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'task_chat_messages' },
+        (payload) => {
+          const incoming = payload.new as TaskChatMessage;
+          setRecentMessages((prev) =>
+            prev.some((m) => m.id === incoming.id) ? prev : [incoming, ...prev],
+          );
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'tasks' },
+        async () => {
+          const { data } = await supabase.from('tasks').select('id, managers, assignees');
+          if (data) setAllTasksMeta(data as Pick<Task, 'id' | 'managers' | 'assignees'>[]);
+        },
+      )
+      .subscribe();
+
+    return () => {
+      window.removeEventListener(CHAT_READ_EVENT, syncRead);
+      supabase.removeChannel(channel);
+    };
+  }, [currentUser]);
+
+  const unreadInboxCount = useMemo(() => {
+    if (!currentUser) return 0;
+
+    const myTaskIds = new Set<string>();
+    for (const t of allTasksMeta) {
+      const assigned =
+        (t.managers || []).some((m) => m.id === currentUser.id) ||
+        (t.assignees || []).some((a) => a.id === currentUser.id);
+      if (assigned) myTaskIds.add(t.id);
+    }
+    for (const m of recentMessages) {
+      if (m.user_id === currentUser.id) myTaskIds.add(m.task_id);
+    }
+
+    let count = 0;
+    for (const m of recentMessages) {
+      if (m.user_id === currentUser.id) continue;
+      const cutoff = getTaskReadCutoff(chatReadState, m.task_id);
+      if (!isMessageAfterCutoff(m, cutoff)) continue;
+      if (doesMessageMentionUser(m.message, currentUser) || myTaskIds.has(m.task_id)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [currentUser, allTasksMeta, recentMessages, chatReadState]);
 
   const route = parseHashRoute(passkeyVerified, Boolean(session));
   void hashTick;
@@ -222,13 +321,30 @@ export default function App() {
             <>
               <a
                 href="#/home"
-                className="hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0"
+                className={`hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 ${
+                  route.view === 'home' ? 'text-[var(--text-primary)] font-semibold' : ''
+                }`}
               >
                 Seasons
               </a>
               <a
+                href="#/inbox"
+                className={`hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                  route.view === 'inbox' ? 'text-[var(--text-primary)] font-semibold' : ''
+                }`}
+              >
+                <span>Inbox</span>
+                {unreadInboxCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-red-600 text-white text-[10px] font-mono-tabular font-bold leading-none">
+                    {unreadInboxCount > 99 ? '99+' : unreadInboxCount}
+                  </span>
+                )}
+              </a>
+              <a
                 href="#/admin"
-                className="hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0"
+                className={`hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 ${
+                  route.view === 'admin' ? 'text-[var(--text-primary)] font-semibold' : ''
+                }`}
               >
                 Admin Console
               </a>
@@ -316,6 +432,15 @@ export default function App() {
             currentUser={currentUser}
             onRefreshProfiles={() => loadDirectoryAndSeasons(currentUser.id)}
           />
+        ) : route.view === 'inbox' && currentUser ? (
+          <InboxView
+            currentUser={currentUser}
+            profiles={profiles}
+            seasons={seasons}
+            initialTaskId={route.taskId || null}
+            onOpenSeasonTasks={(seasonId) => navigateHash(`/season/${seasonId}/tasks`)}
+            onBackSeasons={() => navigateHash('/home')}
+          />
         ) : route.view === 'season' && currentUser ? (
           <SeasonWorkspace
             seasonId={route.seasonId}
@@ -352,6 +477,15 @@ export default function App() {
           <div className="md:hidden fixed bottom-3 inset-x-4 z-40 surface-card rounded-2xl px-4 py-2 flex items-center justify-around shadow-lg">
             <a href="#/home" className="text-xs font-semibold py-1">
               Seasons
+            </a>
+            <a href="#/inbox" className="text-xs font-semibold py-1 inline-flex items-center gap-1">
+              <Inbox className="w-3.5 h-3.5 text-red-500" />
+              <span>Inbox</span>
+              {unreadInboxCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-red-600 text-white text-[10px] font-mono-tabular font-bold leading-none">
+                  {unreadInboxCount > 99 ? '99+' : unreadInboxCount}
+                </span>
+              )}
             </a>
             <a href="#/admin" className="text-xs font-semibold py-1 inline-flex items-center gap-1">
               <Shield className="w-3.5 h-3.5 text-red-500" />
