@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
@@ -45,7 +45,11 @@ import { OverviewTab } from './OverviewTab';
 import { SeasonPermissionsModal } from './SeasonPermissionsModal';
 import { SeasonRosterEditor } from './SeasonRosterEditor';
 import { TaskChartTab } from './TaskChartTab';
-import { TodoListTab } from './TodoListTab';
+import {
+  TodoListTab,
+  createDefaultTodoConfig,
+  type TodoListConfig,
+} from './TodoListTab';
 
 export type SeasonTabId = 'overview' | 'tasks' | 'gantt' | 'todo' | 'activity';
 
@@ -93,6 +97,30 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
   const [showPermissionsModal, setShowPermissionsModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [focusedGanttTaskId, setFocusedGanttTaskId] = useState<string | null>(null);
+  const [todoConfig, setTodoConfig] = useState<TodoListConfig>(() =>
+    createDefaultTodoConfig(),
+  );
+  const savedTodoScrollYRef = useRef<number | null>(null);
+  const restoreTodoScrollRef = useRef(false);
+
+  useEffect(() => {
+    setTodoConfig(createDefaultTodoConfig());
+    savedTodoScrollYRef.current = null;
+    restoreTodoScrollRef.current = false;
+  }, [seasonId]);
+
+  useEffect(() => {
+    if (activeTab === 'todo' && restoreTodoScrollRef.current) {
+      restoreTodoScrollRef.current = false;
+      const targetY = savedTodoScrollYRef.current;
+      savedTodoScrollYRef.current = null;
+      if (targetY !== null) {
+        window.requestAnimationFrame(() => {
+          window.scrollTo({ top: targetY, behavior: 'auto' });
+        });
+      }
+    }
+  }, [activeTab]);
 
   const loadSeasonBundle = useCallback(async () => {
     const supabase = getSupabaseClient();
@@ -601,6 +629,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           onClearFocusedTask={() => setFocusedGanttTaskId(null)}
           onReturnToTodo={() => {
             setFocusedGanttTaskId(null);
+            restoreTodoScrollRef.current = true;
             onChangeTab('todo');
           }}
           onRefreshData={loadSeasonBundle}
@@ -618,7 +647,10 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           profileMap={profileMap}
           currentUser={currentUser}
           canEdit={canEdit}
+          config={todoConfig}
+          onConfigChange={setTodoConfig}
           onViewInGantt={(taskId) => {
+            savedTodoScrollYRef.current = window.scrollY;
             setFocusedGanttTaskId(taskId);
             onChangeTab('gantt');
           }}

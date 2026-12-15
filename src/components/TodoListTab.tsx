@@ -55,6 +55,46 @@ import {
   TaskStatusPopup,
 } from './TaskPopups';
 
+export type DateMode = 'single' | 'range';
+export type GenerateByMode = 'all' | 'student' | 'subteam';
+export type TodoViewMode = 'cards' | 'list';
+
+export interface TodoListConfig {
+  dateMode: DateMode;
+  selectedDate: string;
+  rangeStart: string;
+  rangeEnd: string;
+  rangeClickStage: 'start' | 'end';
+  generateBy: GenerateByMode;
+  selectedStudentId: string;
+  selectedSubteam: string;
+  includeTeamTasks: boolean;
+  viewMode: TodoViewMode;
+  pickerExpanded: boolean;
+}
+
+export function createDefaultTodoConfig(): TodoListConfig {
+  const now = new Date();
+  const today = formatISODate(now);
+  return {
+    dateMode: 'single',
+    selectedDate: today,
+    rangeStart: today,
+    rangeEnd: formatISODate(addDays(now, 6)),
+    rangeClickStage: 'start',
+    generateBy: 'all',
+    selectedStudentId: '',
+    selectedSubteam: '',
+    includeTeamTasks: true,
+    viewMode:
+      typeof window !== 'undefined' &&
+      localStorage.getItem('taskcat_todo_view_mode') === 'list'
+        ? 'list'
+        : 'cards',
+    pickerExpanded: true,
+  };
+}
+
 interface TodoListTabProps {
   season: Season;
   seasonRoster: SeasonMember[];
@@ -65,13 +105,11 @@ interface TodoListTabProps {
   profileMap: Map<string, Profile>;
   currentUser: Profile;
   canEdit?: boolean;
+  config: TodoListConfig;
+  onConfigChange: React.Dispatch<React.SetStateAction<TodoListConfig>>;
   onViewInGantt: (taskId: string) => void;
   onRefreshData: () => Promise<void>;
 }
-
-type DateMode = 'single' | 'range';
-type GenerateByMode = 'all' | 'student' | 'subteam';
-type TodoViewMode = 'cards' | 'list';
 
 export const TodoListTab: React.FC<TodoListTabProps> = ({
   season,
@@ -83,29 +121,55 @@ export const TodoListTab: React.FC<TodoListTabProps> = ({
   profileMap,
   currentUser,
   canEdit = true,
+  config,
+  onConfigChange,
   onViewInGantt,
   onRefreshData,
 }) => {
   const todayDate = useMemo(() => new Date(), []);
   const todayStr = formatISODate(todayDate);
 
-  const [dateMode, setDateMode] = useState<DateMode>('single');
-  const [selectedDate, setSelectedDate] = useState<string>(todayStr);
-  const [rangeStart, setRangeStart] = useState<string>(todayStr);
-  const [rangeEnd, setRangeEnd] = useState<string>(() =>
-    formatISODate(addDays(new Date(), 6)),
-  );
-  const [rangeClickStage, setRangeClickStage] = useState<'start' | 'end'>('start');
+  const {
+    dateMode,
+    selectedDate,
+    rangeStart,
+    rangeEnd,
+    rangeClickStage,
+    generateBy,
+    selectedStudentId,
+    selectedSubteam,
+    includeTeamTasks,
+    viewMode,
+    pickerExpanded,
+  } = config;
 
-  const [generateBy, setGenerateBy] = useState<GenerateByMode>('all');
-  const [selectedStudentId, setSelectedStudentId] = useState<string>('');
-  const [selectedSubteam, setSelectedSubteam] = useState<string>('');
-  const [includeTeamTasks, setIncludeTeamTasks] = useState<boolean>(true);
+  const setDateMode = (next: DateMode) =>
+    onConfigChange((prev) => ({ ...prev, dateMode: next }));
+  const setSelectedDate = (next: string) =>
+    onConfigChange((prev) => ({ ...prev, selectedDate: next }));
+  const setRangeStart = (next: string) =>
+    onConfigChange((prev) => ({ ...prev, rangeStart: next }));
+  const setRangeEnd = (next: string) =>
+    onConfigChange((prev) => ({ ...prev, rangeEnd: next }));
+  const setRangeClickStage = (next: 'start' | 'end') =>
+    onConfigChange((prev) => ({ ...prev, rangeClickStage: next }));
+  const setGenerateBy = (next: GenerateByMode) =>
+    onConfigChange((prev) => ({ ...prev, generateBy: next }));
+  const setSelectedStudentId = (next: string) =>
+    onConfigChange((prev) => ({ ...prev, selectedStudentId: next }));
+  const setSelectedSubteam = (next: string) =>
+    onConfigChange((prev) => ({ ...prev, selectedSubteam: next }));
+  const setIncludeTeamTasks = (next: boolean) =>
+    onConfigChange((prev) => ({ ...prev, includeTeamTasks: next }));
+  const setViewMode = (next: TodoViewMode) =>
+    onConfigChange((prev) => ({ ...prev, viewMode: next }));
+  const setPickerExpanded = (updater: boolean | ((v: boolean) => boolean)) =>
+    onConfigChange((prev) => ({
+      ...prev,
+      pickerExpanded:
+        typeof updater === 'function' ? updater(prev.pickerExpanded) : updater,
+    }));
 
-  const [viewMode, setViewMode] = useState<TodoViewMode>(() =>
-    localStorage.getItem('taskcat_todo_view_mode') === 'list' ? 'list' : 'cards',
-  );
-  const [pickerExpanded, setPickerExpanded] = useState<boolean>(true);
   const [statusTask, setStatusTask] = useState<ComputedTask | null>(null);
   const [notesTask, setNotesTask] = useState<ComputedTask | null>(null);
   const [selectedParticipant, setSelectedParticipant] = useState<ParticipantRef | null>(null);
