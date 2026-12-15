@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Calendar,
   CalendarCog,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Edit3,
@@ -31,10 +32,11 @@ import type {
   Profile,
   Season,
   TaskGroup,
+  TaskStatus,
 } from '../types/taskcat';
 import { AvatarStack } from './AvatarChip';
 import { TaskFormModal, type TaskFormPayload } from './TaskFormModal';
-import { MemberProfilePopup, TaskNotesPopup } from './TaskPopups';
+import { MemberProfilePopup, TaskNotesPopup, TaskStatusPopup } from './TaskPopups';
 
 interface GanttChartTabProps {
   season: Season;
@@ -76,8 +78,17 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
   );
   const [selectedTask, setSelectedTask] = useState<ComputedTask | null>(null);
   const [editingTask, setEditingTask] = useState<ComputedTask | null>(null);
+  const [statusTask, setStatusTask] = useState<ComputedTask | null>(null);
   const [notesTask, setNotesTask] = useState<ComputedTask | null>(null);
   const [selectedParticipant, setSelectedParticipant] = useState<ParticipantRef | null>(null);
+
+  const activeSelectedTask = useMemo(
+    () =>
+      selectedTask
+        ? allComputedTasks.find((t) => t.id === selectedTask.id) || selectedTask
+        : null,
+    [selectedTask, allComputedTasks],
+  );
 
   // Manage Weeks Modal
   const [showWeeksModal, setShowWeeksModal] = useState(false);
@@ -360,6 +371,39 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
       actor_name: currentUser.display_name,
       action_type: 'task_notes_updated',
       summary: `Updated notes on ${notesTask.computed_wbs} "${notesTask.name}"`,
+      details: {},
+    });
+
+    await onRefreshData();
+  };
+
+  const handleSaveQuickStatus = async (status: TaskStatus, progressPercent: number) => {
+    if (!statusTask) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    await supabase
+      .from('tasks')
+      .update({
+        status,
+        progress_percent: progressPercent,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', statusTask.id);
+
+    await supabase.from('activity_logs').insert({
+      season_id: season.id,
+      task_id: statusTask.id,
+      user_id: currentUser.id,
+      actor_name: currentUser.display_name,
+      action_type: 'task_status_updated',
+      summary: `Updated status on ${statusTask.computed_wbs} "${statusTask.name}" to ${
+        status === 'done'
+          ? 'Done (100%)'
+          : status === 'in_progress'
+          ? `In Progress (${progressPercent}%)`
+          : 'Not Started'
+      }`,
       details: {},
     });
 
@@ -655,7 +699,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
       )}
 
       {/* Block Click Detail Popup */}
-      {selectedTask && (
+      {activeSelectedTask && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
           onClick={() => setSelectedTask(null)}
@@ -667,15 +711,15 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
             <div className="flex items-start justify-between gap-3 pb-4 border-b border-[var(--border-hairline)]">
               <div className="min-w-0">
                 <div className="text-xs font-mono-tabular text-red-500 font-semibold">
-                  WBS {selectedTask.computed_wbs}
+                  WBS {activeSelectedTask.computed_wbs}
                 </div>
-                <h3 className="text-lg font-bold mt-0.5">{selectedTask.name}</h3>
+                <h3 className="text-lg font-bold mt-0.5">{activeSelectedTask.name}</h3>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
-                    setEditingTask(selectedTask);
+                    setEditingTask(activeSelectedTask);
                     setSelectedTask(null);
                   }}
                   className="btn-alive px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
@@ -696,20 +740,34 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
 
             <div className="pt-4 space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-                  <div className="text-[var(--text-muted)] mb-0.5">Status</div>
-                  <div className="font-bold font-mono-tabular">
-                    {selectedTask.status === 'done'
-                      ? 'Done (100%)'
-                      : selectedTask.status === 'in_progress'
-                      ? `In Progress (${selectedTask.progress_percent}%)`
-                      : 'Not Started'}
-                  </div>
+                <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex flex-col justify-between gap-1.5">
+                  <div className="text-[var(--text-muted)]">Status</div>
+                  <button
+                    type="button"
+                    onClick={() => setStatusTask(activeSelectedTask)}
+                    title="Click to quick-edit task status"
+                    className={`btn-alive w-fit px-2.5 py-1 rounded-lg border text-[11px] font-mono-tabular font-semibold inline-flex items-center gap-1 transition-colors ${
+                      activeSelectedTask.status === 'done'
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500 hover:border-emerald-500'
+                        : activeSelectedTask.status === 'in_progress'
+                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-500 hover:border-amber-500'
+                        : 'bg-red-500/10 border-red-500/30 text-red-500 hover:border-red-500'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                    <span>
+                      {activeSelectedTask.status === 'done'
+                        ? 'Done (100%)'
+                        : activeSelectedTask.status === 'in_progress'
+                        ? `In Progress (${activeSelectedTask.progress_percent}%)`
+                        : 'Not Started'}
+                    </span>
+                  </button>
                 </div>
                 <div className="sm:col-span-2 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
                   <div className="text-[var(--text-muted)] mb-1">Assigned Days</div>
                   <div className="font-semibold font-mono-tabular text-[var(--text-primary)] leading-relaxed">
-                    {formatTaskDaysVerbose(getTaskScheduledDates(selectedTask))}
+                    {formatTaskDaysVerbose(getTaskScheduledDates(activeSelectedTask))}
                   </div>
                 </div>
               </div>
@@ -718,16 +776,16 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                 <div>
                   <div className="text-[var(--text-muted)] font-semibold mb-1.5">Team / Sub-Teams</div>
                   <div className="space-y-0.5">
-                    {isTaskAssignedToFullTeam(selectedTask) && (
+                    {isTaskAssignedToFullTeam(activeSelectedTask) && (
                       <p className="font-bold text-[var(--text-primary)]">
                         Full Team (Everyone)
                       </p>
                     )}
-                    {getTaskSubteams(selectedTask).length > 0 ? (
+                    {getTaskSubteams(activeSelectedTask).length > 0 ? (
                       <p className="font-semibold text-[var(--text-primary)] dark:text-white">
-                        {getTaskSubteams(selectedTask).join(' · ')}
+                        {getTaskSubteams(activeSelectedTask).join(' · ')}
                       </p>
-                    ) : !isTaskAssignedToFullTeam(selectedTask) ? (
+                    ) : !isTaskAssignedToFullTeam(activeSelectedTask) ? (
                       <p className="text-[var(--text-muted)]">None</p>
                     ) : null}
                   </div>
@@ -735,7 +793,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                 <div>
                   <div className="text-[var(--text-muted)] font-semibold mb-1.5">Managers</div>
                   <AvatarStack
-                    participants={selectedTask.managers || []}
+                    participants={activeSelectedTask.managers || []}
                     profileMap={profileMap}
                     onSelectParticipant={setSelectedParticipant}
                   />
@@ -743,7 +801,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                 <div>
                   <div className="text-[var(--text-muted)] font-semibold mb-1.5">Assigned To</div>
                   <AvatarStack
-                    participants={selectedTask.assignees || []}
+                    participants={activeSelectedTask.assignees || []}
                     profileMap={profileMap}
                     onSelectParticipant={setSelectedParticipant}
                   />
@@ -753,7 +811,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
               <div>
                 <div className="text-[var(--text-muted)] font-semibold mb-1">Notes</div>
                 <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--text-secondary)] whitespace-pre-wrap">
-                  {selectedTask.notes || 'No notes written for this task.'}
+                  {activeSelectedTask.notes || 'No notes written for this task.'}
                 </div>
               </div>
             </div>
@@ -901,6 +959,14 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
           profiles={profiles}
           onSave={handleSaveEditedTask}
           onClose={() => setEditingTask(null)}
+        />
+      )}
+
+      {statusTask && (
+        <TaskStatusPopup
+          task={statusTask}
+          onSaveStatus={handleSaveQuickStatus}
+          onClose={() => setStatusTask(null)}
         />
       )}
 
