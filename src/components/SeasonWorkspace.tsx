@@ -7,14 +7,17 @@ import {
   Edit3,
   Eye,
   GanttChartSquare,
+  Globe,
   History,
   ListTree,
+  Lock,
   Share2,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
 import {
+  canViewSeason,
   encodeSeasonMetadata,
   getUserSeasonRole,
   normalizeSeasonMembers,
@@ -178,6 +181,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
   );
   const isOwner = userRole === 'owner';
   const canEdit = userRole === 'owner' || userRole === 'editor';
+  const canView = canViewSeason(season, currentUser.id);
   const ownerProfile = useMemo(
     () =>
       seasonPermissions.owner_id
@@ -354,6 +358,35 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
     );
   }
 
+  if (!canView) {
+    return (
+      <div className="max-w-md mx-auto px-4 py-14 text-center">
+        <div className="surface-card rounded-2xl p-8 space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-red-600/15 border border-red-600/30 text-red-500 mx-auto flex items-center justify-center">
+            <Lock className="w-6 h-6" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold">Access Restricted</h2>
+            <p className="text-xs text-[var(--text-secondary)] mt-1.5 leading-relaxed">
+              This season is currently restricted. Ask{' '}
+              <strong className="text-[var(--text-primary)]">
+                {ownerProfile?.display_name || 'the season owner'}
+              </strong>{' '}
+              or an Admin to share viewer or editor access with your account.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onBackHome}
+            className="btn-alive px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold"
+          >
+            Back to Seasons
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const tabs: { id: SeasonTabId; label: string; icon: React.ReactNode }[] = [
     { id: 'overview', label: 'Overview', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'tasks', label: 'Task Chart', icon: <ListTree className="w-4 h-4" /> },
@@ -403,6 +436,33 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
                   <>
                     <Eye className="w-3 h-3" />
                     View Only
+                  </>
+                )}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-medium shrink-0 ${
+                  seasonPermissions.general_access === 'private'
+                    ? 'bg-red-500/10 border-red-500/25 text-red-500'
+                    : seasonPermissions.general_access === 'everyone_edit'
+                    ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-500'
+                    : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-muted)]'
+                }`}
+                title="Season sharing setting"
+              >
+                {seasonPermissions.general_access === 'private' ? (
+                  <>
+                    <Lock className="w-3 h-3" />
+                    Restricted
+                  </>
+                ) : seasonPermissions.general_access === 'everyone_edit' ? (
+                  <>
+                    <Globe className="w-3 h-3" />
+                    Team-Wide Edit
+                  </>
+                ) : (
+                  <>
+                    <Eye className="w-3 h-3" />
+                    Team View Only
                   </>
                 )}
               </span>

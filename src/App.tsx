@@ -213,7 +213,7 @@ export default function App() {
     if (!supabase) return;
 
     const channel = supabase
-      .channel(`profiles-live-sync-${currentUser.id}`)
+      .channel(`profiles-and-seasons-sync-${currentUser.id}`)
       .on(
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'profiles' },
@@ -222,6 +222,38 @@ export default function App() {
           setProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
           if (updated.id === currentUser.id) {
             setCurrentUser(updated);
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'profiles' },
+        (payload) => {
+          const inserted = payload.new as Profile;
+          setProfiles((prev) =>
+            prev.some((p) => p.id === inserted.id) ? prev : [...prev, inserted],
+          );
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'seasons' },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            const inserted = payload.new as Season;
+            setSeasons((prev) =>
+              prev.some((s) => s.id === inserted.id) ? prev : [inserted, ...prev],
+            );
+          } else if (payload.eventType === 'UPDATE') {
+            const updated = payload.new as Season;
+            setSeasons((prev) =>
+              prev.map((s) => (s.id === updated.id ? updated : s)),
+            );
+          } else if (payload.eventType === 'DELETE') {
+            const oldRow = payload.old as { id?: string } | null;
+            if (oldRow?.id) {
+              setSeasons((prev) => prev.filter((s) => s.id !== oldRow.id));
+            }
           }
         },
       )
@@ -434,12 +466,18 @@ export default function App() {
             seasons={seasons}
             loading={loadingSeasons}
             profile={currentUser}
+            accounts={profiles}
             subteamOptions={subteamOptions}
             onOpenSeason={(id) => navigateHash(`/season/${id}/overview`)}
             onSeasonCreated={(created) => {
-              setSeasons((prev) => [created, ...prev]);
+              setSeasons((prev) =>
+                prev.some((s) => s.id === created.id) ? prev : [created, ...prev],
+              );
               navigateHash(`/season/${created.id}/tasks`);
             }}
+            onSeasonUpdated={(updated) =>
+              setSeasons((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
+            }
           />
         ) : (
           <div className="flex items-center justify-center py-24 text-xs text-[var(--text-muted)]">

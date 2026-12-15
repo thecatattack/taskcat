@@ -1,39 +1,68 @@
 import React, { useState } from 'react';
-import { Calendar, Crown, Edit3, Eye, FolderKanban, Plus, ArrowRight, X } from 'lucide-react';
 import {
+  ArrowRight,
+  Calendar,
+  Crown,
+  Edit3,
+  Eye,
+  FolderKanban,
+  Globe,
+  Lock,
+  Plus,
+  Share2,
+  X,
+} from 'lucide-react';
+import {
+  canViewSeason,
   encodeSeasonMetadata,
   getUserSeasonRole,
   normalizeSeasonMembers,
+  parseSeasonPermissions,
 } from '../lib/roster';
 import { createDefaultGanttWeeks, formatTimestamp } from '../lib/wbs';
 import { getSupabaseClient } from '../lib/supabase';
-import type { Profile, Season, SeasonMember } from '../types/taskcat';
+import type {
+  Profile,
+  Season,
+  SeasonAccessMode,
+  SeasonMember,
+} from '../types/taskcat';
+import { CustomSelect } from './CustomSelect';
+import { SeasonPermissionsModal } from './SeasonPermissionsModal';
 import { SeasonRosterEditor } from './SeasonRosterEditor';
 
 interface HomeSeasonsProps {
   seasons: Season[];
   loading: boolean;
   profile: Profile;
+  accounts: Profile[];
   subteamOptions: string[];
   onOpenSeason: (seasonId: string) => void;
   onSeasonCreated: (season: Season) => void;
+  onSeasonUpdated?: (season: Season) => void;
 }
 
 export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
   seasons,
   loading,
   profile,
+  accounts,
   subteamOptions,
   onOpenSeason,
   onSeasonCreated,
+  onSeasonUpdated,
 }) => {
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [kickoffDate, setKickoffDate] = useState('');
+  const [initialAccess, setInitialAccess] = useState<SeasonAccessMode>('view_only');
   const [rosterMembers, setRosterMembers] = useState<SeasonMember[]>([]);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
+  const [sharingSeason, setSharingSeason] = useState<Season | null>(null);
+
+  const visibleSeasons = seasons.filter((s) => canViewSeason(s, profile.id));
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,7 +86,8 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
           visible_columns: encodeSeasonMetadata(cleanRoster, {}, {
             owner_id: profile.id,
             editor_ids: [],
-            general_access: 'view_only',
+            viewer_ids: [],
+            general_access: initialAccess,
           }),
           created_by: profile.id,
         })
@@ -82,12 +112,17 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
         summary: `Created season "${season.name}" (${cleanRoster.length} team ${
           cleanRoster.length === 1 ? 'member' : 'members'
         })`,
-        details: { season_name: season.name, member_count: cleanRoster.length },
+        details: {
+          season_name: season.name,
+          member_count: cleanRoster.length,
+          general_access: initialAccess,
+        },
       });
 
       setName('');
       setDescription('');
       setKickoffDate('');
+      setInitialAccess('view_only');
       setRosterMembers([]);
       setShowCreate(false);
       onSeasonCreated(season as Season);
@@ -127,15 +162,18 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
             />
           ))}
         </div>
-      ) : seasons.length === 0 ? (
+      ) : visibleSeasons.length === 0 ? (
         <div className="surface-card rounded-2xl p-12 text-center">
           <div className="w-12 h-12 rounded-2xl bg-red-600/15 border border-red-600/30 text-red-500 mx-auto mb-4 flex items-center justify-center">
             <FolderKanban className="w-6 h-6" />
           </div>
-          <h2 className="text-lg font-bold mb-1">No seasons created yet</h2>
+          <h2 className="text-lg font-bold mb-1">
+            {seasons.length === 0 ? 'No seasons created yet' : 'No shared seasons visible'}
+          </h2>
           <p className="text-sm text-[var(--text-secondary)] max-w-md mx-auto mb-6">
-            Start your first FRC build season to organize subsystems, assign teammates, and map out
-            Build Weeks 1–7 and Competition Weeks.
+            {seasons.length === 0
+              ? 'Start your first FRC build season to organize subsystems, assign teammates, and map out Build Weeks 1–7 and Competition Weeks.'
+              : 'Existing seasons are currently restricted by their owners. Ask a season owner to share access or start a new season below.'}
           </p>
           <button
             type="button"
@@ -147,20 +185,48 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {seasons.map((season) => {
+          {visibleSeasons.map((season) => {
             const role = getUserSeasonRole(season, profile.id);
+            const perms = parseSeasonPermissions(season);
             return (
-              <button
+              <div
                 key={season.id}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => onOpenSeason(season.id)}
-                className="surface-interactive rounded-2xl p-6 text-left flex flex-col justify-between min-h-[172px] group"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onOpenSeason(season.id);
+                  }
+                }}
+                className="surface-interactive rounded-2xl p-6 text-left flex flex-col justify-between min-h-[172px] group cursor-pointer focus:outline-none focus:ring-2 focus:ring-red-500/60"
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
-                    <h2 className="text-lg font-bold tracking-tight group-hover:text-red-500 transition-colors">
-                      {season.name}
-                    </h2>
+                    <div className="min-w-0 flex items-center gap-2">
+                      <h2 className="text-lg font-bold tracking-tight group-hover:text-red-500 transition-colors truncate">
+                        {season.name}
+                      </h2>
+                      {perms.general_access === 'private' && (
+                        <span
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-500/10 border border-red-500/25 text-red-500 text-[10px] font-semibold shrink-0"
+                          title="Restricted — only shared accounts can view"
+                        >
+                          <Lock className="w-2.5 h-2.5" />
+                          Private
+                        </span>
+                      )}
+                      {perms.general_access === 'everyone_edit' && (
+                        <span
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-500 text-[10px] font-semibold shrink-0"
+                          title="Team-wide edit access"
+                        >
+                          <Globe className="w-2.5 h-2.5" />
+                          Team Edit
+                        </span>
+                      )}
+                    </div>
                     <ArrowRight className="w-4 h-4 text-[var(--text-muted)] group-hover:text-red-500 group-hover:translate-x-0.5 transition-all shrink-0 mt-1" />
                   </div>
                   <p className="text-sm text-[var(--text-secondary)] mt-2 line-clamp-2">
@@ -173,34 +239,50 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
                     <Calendar className="w-3.5 h-3.5 text-red-500 shrink-0" />
                     <span className="truncate">Created {formatTimestamp(season.created_at)}</span>
                   </div>
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-sans font-semibold shrink-0 ${
-                      role === 'owner'
-                        ? 'bg-amber-500/10 border-amber-500/35 text-amber-500'
-                        : role === 'editor'
-                        ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-500'
-                        : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-muted)]'
-                    }`}
-                  >
-                    {role === 'owner' ? (
-                      <>
-                        <Crown className="w-2.5 h-2.5" />
-                        Owner
-                      </>
-                    ) : role === 'editor' ? (
-                      <>
-                        <Edit3 className="w-2.5 h-2.5" />
-                        Editor
-                      </>
-                    ) : (
-                      <>
-                        <Eye className="w-2.5 h-2.5" />
-                        View Only
-                      </>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {role === 'owner' && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSharingSeason(season);
+                        }}
+                        className="btn-alive inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-600/10 border border-red-600/30 hover:bg-red-600 hover:text-white text-red-500 text-[10px] font-sans font-semibold"
+                        title="Manage sharing permissions"
+                      >
+                        <Share2 className="w-2.5 h-2.5" />
+                        Share
+                      </button>
                     )}
-                  </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-sans font-semibold shrink-0 ${
+                        role === 'owner'
+                          ? 'bg-amber-500/10 border-amber-500/35 text-amber-500'
+                          : role === 'editor'
+                          ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-500'
+                          : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {role === 'owner' ? (
+                        <>
+                          <Crown className="w-2.5 h-2.5" />
+                          Owner
+                        </>
+                      ) : role === 'editor' ? (
+                        <>
+                          <Edit3 className="w-2.5 h-2.5" />
+                          Editor
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="w-2.5 h-2.5" />
+                          View Only
+                        </>
+                      )}
+                    </span>
+                  </div>
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>
@@ -270,6 +352,45 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
                 </p>
               </div>
 
+              <div>
+                <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                  Initial Sharing Permissions
+                </label>
+                <CustomSelect
+                  value={initialAccess}
+                  onChange={(val) =>
+                    setInitialAccess(
+                      val === 'private'
+                        ? 'private'
+                        : val === 'everyone_edit'
+                        ? 'everyone_edit'
+                        : 'view_only',
+                    )
+                  }
+                  ariaLabel="Initial sharing permissions"
+                  tone="elevated"
+                  size="sm"
+                  className="w-full"
+                  options={[
+                    {
+                      value: 'view_only',
+                      label: 'Team #451 — View Only by default (Recommended)',
+                      description: 'All signed-in accounts can view; you grant Editor access per account',
+                    },
+                    {
+                      value: 'private',
+                      label: 'Restricted — Only you until shared',
+                      description: 'Hidden from other accounts until you add Viewers or Editors',
+                    },
+                    {
+                      value: 'everyone_edit',
+                      label: 'Team-Wide — Everyone can edit',
+                      description: 'Any signed-in Team #451 account can edit immediately',
+                    },
+                  ]}
+                />
+              </div>
+
               <div className="pt-2 border-t border-[var(--border-hairline)]">
                 <SeasonRosterEditor
                   members={rosterMembers}
@@ -305,6 +426,20 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {/* Owner Share & Permissions Modal */}
+      {sharingSeason && (
+        <SeasonPermissionsModal
+          season={sharingSeason}
+          accounts={accounts}
+          currentUser={profile}
+          onUpdated={(updated) => {
+            onSeasonUpdated?.(updated);
+            setSharingSeason(null);
+          }}
+          onClose={() => setSharingSeason(null)}
+        />
       )}
     </div>
   );

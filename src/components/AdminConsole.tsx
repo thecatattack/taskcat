@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Crown,
+  Eye,
   FolderKanban,
   Globe,
   History,
@@ -161,22 +162,25 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   ) => {
     const supabase = getSupabaseClient();
     if (supabase) {
+      const accessLabel =
+        nextPerms.general_access === 'everyone_edit'
+          ? 'Team-wide edit'
+          : nextPerms.general_access === 'private'
+          ? `Restricted (${nextPerms.editor_ids.length} editors, ${nextPerms.viewer_ids.length} viewers)`
+          : `${nextPerms.editor_ids.length} ${
+              nextPerms.editor_ids.length === 1 ? 'editor' : 'editors'
+            }, everyone else view-only`;
       await supabase.from('activity_logs').insert({
         season_id: updated.id,
         user_id: currentUser.id,
         actor_name: currentUser.display_name,
         action_type: 'admin_season_permissions_updated',
-        summary: `Admin updated edit permissions for "${updated.name}" (${
-          nextPerms.general_access === 'everyone_edit'
-            ? 'Team-wide edit'
-            : `${nextPerms.editor_ids.length} ${
-                nextPerms.editor_ids.length === 1 ? 'editor' : 'editors'
-              }, everyone else view-only`
-        })`,
+        summary: `Admin updated sharing permissions for "${updated.name}" (${accessLabel})`,
         details: {
           owner_id: nextPerms.owner_id,
           general_access: nextPerms.general_access,
           editor_count: nextPerms.editor_ids.length,
+          viewer_count: nextPerms.viewer_ids.length,
         },
       });
     }
@@ -548,9 +552,14 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                                 <Globe className="w-2.5 h-2.5" />
                                 Team Edit
                               </span>
+                            ) : perms.general_access === 'private' ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-500/15 text-red-500 text-[10px] font-semibold shrink-0">
+                                <Lock className="w-2.5 h-2.5" />
+                                Private
+                              </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-muted)] text-[10px] font-semibold shrink-0">
-                                <Lock className="w-2.5 h-2.5" />
+                                <Eye className="w-2.5 h-2.5" />
                                 View Only
                               </span>
                             )}
@@ -563,6 +572,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                             <span className="font-mono-tabular shrink-0">
                               {perms.general_access === 'everyone_edit'
                                 ? 'All edit'
+                                : perms.general_access === 'private'
+                                ? `${perms.editor_ids.length}E · ${perms.viewer_ids.length}V`
                                 : `${perms.editor_ids.length} ${
                                     perms.editor_ids.length === 1 ? 'editor' : 'editors'
                                   }`}

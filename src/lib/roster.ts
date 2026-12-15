@@ -223,6 +223,7 @@ export function parseSeasonPermissions(
     return {
       owner_id: fallbackOwner,
       editor_ids: [],
+      viewer_ids: [],
       general_access: 'view_only',
     };
   }
@@ -233,6 +234,7 @@ export function parseSeasonPermissions(
       const json = JSON.parse(entry.slice(SEASON_PERMS_PREFIX.length)) as {
         owner_id?: unknown;
         editor_ids?: unknown;
+        viewer_ids?: unknown;
         general_access?: unknown;
       };
       const ownerId =
@@ -249,11 +251,30 @@ export function parseSeasonPermissions(
             ),
           )
         : [];
+      const editorSet = new Set(editorIds);
+      const viewerIds = Array.isArray(json.viewer_ids)
+        ? Array.from(
+            new Set(
+              json.viewer_ids.filter(
+                (id): id is string =>
+                  typeof id === 'string' &&
+                  id.trim().length > 0 &&
+                  id.trim() !== ownerId &&
+                  !editorSet.has(id.trim()),
+              ),
+            ),
+          )
+        : [];
       const generalAccess: SeasonAccessMode =
-        json.general_access === 'everyone_edit' ? 'everyone_edit' : 'view_only';
+        json.general_access === 'everyone_edit'
+          ? 'everyone_edit'
+          : json.general_access === 'private'
+          ? 'private'
+          : 'view_only';
       return {
         owner_id: ownerId,
         editor_ids: editorIds,
+        viewer_ids: viewerIds,
         general_access: generalAccess,
       };
     } catch {
@@ -264,6 +285,7 @@ export function parseSeasonPermissions(
   return {
     owner_id: fallbackOwner,
     editor_ids: [],
+    viewer_ids: [],
     general_access: 'view_only',
   };
 }
@@ -272,12 +294,21 @@ export function getUserSeasonRole(
   season: Pick<Season, 'visible_columns' | 'created_by'> | null | undefined,
   userId: string | null | undefined,
 ): SeasonRole {
-  if (!season || !userId) return 'viewer';
+  if (!season || !userId) return 'none';
   const perms = parseSeasonPermissions(season);
   if (perms.owner_id && perms.owner_id === userId) return 'owner';
   if (perms.general_access === 'everyone_edit') return 'editor';
   if (perms.editor_ids.includes(userId)) return 'editor';
-  return 'viewer';
+  if (perms.general_access === 'view_only') return 'viewer';
+  if (perms.viewer_ids.includes(userId)) return 'viewer';
+  return 'none';
+}
+
+export function canViewSeason(
+  season: Pick<Season, 'visible_columns' | 'created_by'> | null | undefined,
+  userId: string | null | undefined,
+): boolean {
+  return getUserSeasonRole(season, userId) !== 'none';
 }
 
 export function canEditSeason(
@@ -342,13 +373,31 @@ export function encodeSeasonMetadata(
         ),
       ),
     );
+    const editorSet = new Set(cleanEditors);
+    const cleanViewers = Array.from(
+      new Set(
+        (permissions.viewer_ids || []).filter(
+          (id) =>
+            typeof id === 'string' &&
+            id.trim().length > 0 &&
+            id !== cleanOwner &&
+            !editorSet.has(id),
+        ),
+      ),
+    );
+    const cleanAccess: SeasonAccessMode =
+      permissions.general_access === 'everyone_edit'
+        ? 'everyone_edit'
+        : permissions.general_access === 'private'
+        ? 'private'
+        : 'view_only';
     permEntries.push(
       SEASON_PERMS_PREFIX +
         JSON.stringify({
           owner_id: cleanOwner,
           editor_ids: cleanEditors,
-          general_access:
-            permissions.general_access === 'everyone_edit' ? 'everyone_edit' : 'view_only',
+          viewer_ids: cleanViewers,
+          general_access: cleanAccess,
         }),
     );
   }
