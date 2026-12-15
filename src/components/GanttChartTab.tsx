@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Calendar,
   CalendarCog,
@@ -59,6 +60,7 @@ interface GanttChartTabProps {
   canEdit?: boolean;
   focusedTaskId?: string | null;
   onClearFocusedTask?: () => void;
+  onReturnToTodo?: () => void;
   onRefreshData: () => Promise<void>;
 }
 
@@ -84,6 +86,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
   canEdit = true,
   focusedTaskId,
   onClearFocusedTask,
+  onReturnToTodo,
   onRefreshData,
 }) => {
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
@@ -97,6 +100,11 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
   const [selectedParticipant, setSelectedParticipant] = useState<ParticipantRef | null>(null);
   const [selectedSubteam, setSelectedSubteam] = useState<string | null>(null);
   const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null);
+  const [returnTodoTask, setReturnTodoTask] = useState<{
+    id: string;
+    wbs: string;
+    name: string;
+  } | null>(null);
 
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
   const rowElementByTaskId = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -255,23 +263,46 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
     }
   }, [focusedTaskId, allComputedTasks]);
 
-  // Scroll focused task row and its bar segment into view, highlight briefly, then clear request
+  // Scroll focused task row and its bar segment into view, highlight momentarily, and show temporary Back to To-Do button
   useEffect(() => {
     if (!focusedTaskId) return;
-    const rowEl = rowElementByTaskId.current.get(focusedTaskId);
-    if (!rowEl) return;
+    const rowIndex = rows.findIndex(
+      (r) => r.kind === 'task' && r.task.id === focusedTaskId,
+    );
+    if (rowIndex === -1) return;
+
+    const targetTask = rows[rowIndex];
+    if (targetTask.kind !== 'task') return;
 
     const rafId = window.requestAnimationFrame(() => {
-      rowEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
       const viewport = scrollViewportRef.current;
       const geo = barGeometryByTaskId.get(focusedTaskId);
-      if (viewport && geo && geo.segments.length > 0) {
-        const firstSeg = geo.segments[0];
-        const visibleTimelineW = Math.max(200, viewport.clientWidth - LABEL_COL_WIDTH);
-        const targetLeft = Math.max(0, firstSeg.left - Math.round(visibleTimelineW / 3));
-        viewport.scrollTo({ left: targetLeft, behavior: 'smooth' });
+      if (viewport) {
+        const headerHeight = 62;
+        const visibleRowsHeight = Math.max(120, viewport.clientHeight - headerHeight);
+        const targetTop = Math.max(
+          0,
+          rowIndex * ROW_HEIGHT - Math.round(visibleRowsHeight / 2) + Math.round(ROW_HEIGHT / 2),
+        );
+        let targetLeft = viewport.scrollLeft;
+        if (geo && geo.segments.length > 0) {
+          const firstSeg = geo.segments[0];
+          const visibleTimelineW = Math.max(200, viewport.clientWidth - LABEL_COL_WIDTH);
+          targetLeft = Math.max(0, firstSeg.left - Math.round(visibleTimelineW / 3));
+        }
+        viewport.scrollTo({ top: targetTop, left: targetLeft, behavior: 'smooth' });
+      } else {
+        rowElementByTaskId.current
+          .get(focusedTaskId)
+          ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       }
+
       setHighlightedTaskId(focusedTaskId);
+      setReturnTodoTask({
+        id: targetTask.task.id,
+        wbs: targetTask.task.computed_wbs,
+        name: targetTask.task.name,
+      });
       onClearFocusedTask?.();
     });
 
@@ -280,9 +311,15 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
 
   useEffect(() => {
     if (!highlightedTaskId) return;
-    const timer = window.setTimeout(() => setHighlightedTaskId(null), 2600);
+    const timer = window.setTimeout(() => setHighlightedTaskId(null), 4500);
     return () => window.clearTimeout(timer);
   }, [highlightedTaskId]);
+
+  useEffect(() => {
+    if (!returnTodoTask) return;
+    const timer = window.setTimeout(() => setReturnTodoTask(null), 12000);
+    return () => window.clearTimeout(timer);
+  }, [returnTodoTask]);
 
   const toggleCollapse = (taskId: string) => {
     setCollapsedIds((prev) => {
@@ -497,6 +534,37 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {returnTodoTask && onReturnToTodo && (
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-red-600/15 border border-red-500 shadow-sm animate-modal-pop">
+              <button
+                type="button"
+                onClick={() => {
+                  setReturnTodoTask(null);
+                  onReturnToTodo();
+                }}
+                className="btn-alive inline-flex items-center gap-1.5 text-xs font-semibold text-red-500 hover:text-red-400"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to To-Do List</span>
+              </button>
+              <span
+                className="hidden sm:inline text-[11px] font-mono-tabular text-[var(--text-secondary)] truncate max-w-[180px]"
+                title={`${returnTodoTask.wbs} ${returnTodoTask.name}`}
+              >
+                · {returnTodoTask.wbs} {returnTodoTask.name}
+              </span>
+              <button
+                type="button"
+                onClick={() => setReturnTodoTask(null)}
+                className="p-0.5 rounded hover:bg-red-500/20 text-[var(--text-muted)] hover:text-red-500"
+                aria-label="Dismiss return to To-Do list button"
+                title="Dismiss"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={toggleTodayLine}
@@ -680,17 +748,19 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                           else rowElementByTaskId.current.delete(t.id);
                         }}
                         style={{ height: `${ROW_HEIGHT}px` }}
-                        className={`flex items-center border-b border-[var(--border-hairline)]/60 transition-colors ${
+                        className={`flex items-center border-b border-[var(--border-hairline)]/60 transition-all duration-300 ${
                           isHighlighted
-                            ? 'bg-red-600/15 ring-1 ring-inset ring-red-500/60'
+                            ? 'bg-red-500/15 dark:bg-red-500/20 ring-2 ring-inset ring-red-500 shadow-[inset_0_0_20px_rgba(239,68,68,0.22)]'
                             : 'hover:bg-[var(--bg-elevated)]/30'
                         }`}
                       >
                         {/* Sticky Task Name Column */}
                         <div
                           style={{ width: `${LABEL_COL_WIDTH}px` }}
-                          className={`shrink-0 sticky left-0 z-20 h-full border-r border-[var(--border-hairline)] px-3 flex items-center gap-1.5 transition-colors ${
-                            isHighlighted ? 'bg-red-950/20 dark:bg-red-950/35' : 'bg-[var(--bg-surface)]'
+                          className={`shrink-0 sticky left-0 z-20 h-full border-r px-3 flex items-center gap-1.5 transition-all duration-300 ${
+                            isHighlighted
+                              ? 'bg-red-50 dark:bg-red-950/80 border-r-red-500/60 shadow-[inset_4px_0_0_0_#ef4444]'
+                              : 'bg-[var(--bg-surface)] border-[var(--border-hairline)]'
                           }`}
                         >
                           <div
@@ -712,13 +782,23 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                             ) : (
                               <span className="w-4 shrink-0" />
                             )}
-                            <span className="font-mono-tabular text-[11px] text-[var(--text-muted)] shrink-0">
+                            <span
+                              className={`font-mono-tabular text-[11px] shrink-0 ${
+                                isHighlighted
+                                  ? 'text-red-500 font-bold'
+                                  : 'text-[var(--text-muted)]'
+                              }`}
+                            >
                               {t.computed_wbs}
                             </span>
                             <button
                               type="button"
                               onClick={() => setSelectedTask(t)}
-                              className="text-xs font-medium truncate hover:text-red-500 text-left min-w-0"
+                              className={`text-xs truncate hover:text-red-500 text-left min-w-0 ${
+                                isHighlighted
+                                  ? 'font-bold text-red-600 dark:text-red-300'
+                                  : 'font-medium'
+                              }`}
                               title={t.name}
                             >
                               {t.name}
@@ -757,8 +837,10 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                                     backgroundColor: `${row.groupColor}33`,
                                     borderColor: row.groupColor,
                                   }}
-                                  className={`btn-alive absolute top-1.5 bottom-1.5 rounded-md border overflow-hidden flex items-center justify-center px-1 z-10 text-left ${
-                                    isHighlighted ? 'ring-2 ring-red-500 ring-offset-1 ring-offset-transparent' : ''
+                                  className={`btn-alive absolute top-1.5 bottom-1.5 rounded-md border overflow-hidden flex items-center justify-center px-1 text-left transition-all duration-300 ${
+                                    isHighlighted
+                                      ? 'z-20 ring-2 ring-red-500 dark:ring-amber-300 ring-offset-2 ring-offset-[var(--bg-surface)] shadow-[0_0_18px_rgba(239,68,68,0.65)] animate-pulse'
+                                      : 'z-10'
                                   }`}
                                   title={`${t.computed_wbs} ${t.name} · ${formatTaskDaysVerbose(getTaskScheduledDates(t))} (${pct}%)`}
                                 >

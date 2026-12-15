@@ -599,6 +599,10 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           canEdit={canEdit}
           focusedTaskId={focusedGanttTaskId}
           onClearFocusedTask={() => setFocusedGanttTaskId(null)}
+          onReturnToTodo={() => {
+            setFocusedGanttTaskId(null);
+            onChangeTab('todo');
+          }}
           onRefreshData={loadSeasonBundle}
         />
       )}
