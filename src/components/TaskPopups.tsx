@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Calendar,
   CheckCircle2,
+  Crown,
   History,
   Layers,
   Plus,
@@ -11,8 +12,10 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { seasonMemberToParticipant } from '../lib/roster';
 import {
   DEFAULT_SUBTEAMS,
+  FULL_TEAM_LABEL,
   getTaskMemberAssignees,
   getTaskSubteams,
   isTaskAssignedToFullTeam,
@@ -39,6 +42,7 @@ import type {
   GanttWeek,
   ParticipantRef,
   Profile,
+  SeasonMember,
   TaskStatus,
 } from '../types/taskcat';
 import { AvatarCircle } from './AvatarChip';
@@ -125,11 +129,12 @@ export const TaskNamePopup: React.FC<{
 /* 2. Quick Managers Editor Popup */
 export const TaskManagersPopup: React.FC<{
   task: ComputedTask;
+  subteamOptions?: string[];
   currentUser: Profile;
-  profiles: Profile[];
+  seasonRoster: SeasonMember[];
   onSaveManagers: (managers: ParticipantRef[]) => Promise<void>;
   onClose: () => void;
-}> = ({ task, currentUser, profiles, onSaveManagers, onClose }) => {
+}> = ({ task, subteamOptions = DEFAULT_SUBTEAMS, currentUser, seasonRoster, onSaveManagers, onClose }) => {
   const [managers, setManagers] = useState<ParticipantRef[]>(task.managers || []);
   const [saving, setSaving] = useState(false);
 
@@ -173,7 +178,8 @@ export const TaskManagersPopup: React.FC<{
             label="Task Manager(s)"
             selected={managers}
             currentUser={currentUser}
-            profiles={profiles}
+            roster={seasonRoster}
+            subteamOptions={subteamOptions}
             onChange={setManagers}
           />
 
@@ -205,14 +211,14 @@ export const TaskAssigneesPopup: React.FC<{
   task: ComputedTask;
   subteamOptions?: string[];
   currentUser: Profile;
-  profiles: Profile[];
+  seasonRoster: SeasonMember[];
   onSaveAssignees: (assignees: ParticipantRef[]) => Promise<void>;
   onClose: () => void;
 }> = ({
   task,
   subteamOptions = DEFAULT_SUBTEAMS,
   currentUser,
-  profiles,
+  seasonRoster,
   onSaveAssignees,
   onClose,
 }) => {
@@ -341,7 +347,8 @@ export const TaskAssigneesPopup: React.FC<{
             label="Assigned Members"
             selected={members}
             currentUser={currentUser}
-            profiles={profiles}
+            roster={seasonRoster}
+            subteamOptions={subteamOptions}
             onChange={setMembers}
           />
 
@@ -925,10 +932,19 @@ export const MemberProfilePopup: React.FC<{
   participant: ParticipantRef;
   profileMap: Map<string, Profile>;
   seasonTasks: ComputedTask[];
+  seasonRoster?: SeasonMember[];
   onClose: () => void;
-}> = ({ participant, profileMap, seasonTasks, onClose }) => {
+}> = ({ participant, profileMap, seasonTasks, seasonRoster = [], onClose }) => {
   const fullProfile = !participant.is_manual ? profileMap.get(participant.id) : undefined;
-  const displayName = fullProfile?.display_name || participant.name;
+  const rosterEntry = seasonRoster.find(
+    (m) =>
+      m.id === participant.id ||
+      m.profile_id === participant.id ||
+      m.name.toLowerCase() === participant.name.toLowerCase(),
+  );
+  const displayName = rosterEntry?.name || fullProfile?.display_name || participant.name;
+  const memberSubteams = rosterEntry?.subteams || [];
+  const memberLeadFor = rosterEntry?.lead_for || [];
   const managed = seasonTasks.filter((t) =>
     (t.managers || []).some((m) => m.id === participant.id),
   );
@@ -938,7 +954,7 @@ export const MemberProfilePopup: React.FC<{
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
       onClick={onClose}
     >
       <div
@@ -950,9 +966,20 @@ export const MemberProfilePopup: React.FC<{
             <AvatarCircle participant={participant} profileMap={profileMap} size="lg" />
             <div>
               <h3 className="text-base font-bold">{displayName}</h3>
-              <p className="text-xs text-[var(--text-muted)]">
-                {fullProfile?.email || (participant.is_manual ? 'Typed Teammate Name' : 'Team Member')}
-              </p>
+              {memberLeadFor.length > 0 && (
+                <p className="text-[11px] font-semibold text-amber-500 mt-0.5">
+                  Lead: {memberLeadFor.join(', ')}
+                </p>
+              )}
+              {memberSubteams.length > 0 ? (
+                <p className="text-xs font-semibold text-[var(--text-primary)] dark:text-white mt-0.5">
+                  {memberSubteams.join(' · ')}
+                </p>
+              ) : (
+                <p className="text-xs text-[var(--text-muted)]">
+                  Season Team Member
+                </p>
+              )}
               <p className="text-[11px] text-[var(--text-secondary)] mt-1 font-mono-tabular">
                 Managing {managed.length} · Assigned {assigned.length}
               </p>
@@ -1011,3 +1038,212 @@ export const MemberProfilePopup: React.FC<{
     </div>
   );
 };
+
+/* 9. Clickable Sub-Team / Full Team Name List */
+export const ClickableSubteamNames: React.FC<{
+  subteams: string[];
+  fullTeam?: boolean;
+  fullTeamLabel?: string;
+  onSelectSubteam: (subteamName: string) => void;
+}> = ({
+  subteams,
+  fullTeam = false,
+  fullTeamLabel = FULL_TEAM_LABEL,
+  onSelectSubteam,
+}) => {
+  if (!fullTeam && subteams.length === 0) return null;
+
+  return (
+    <div className="space-y-0.5">
+      {fullTeam && (
+        <div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectSubteam(FULL_TEAM_LABEL);
+            }}
+            title="Click to view all students in Full Team"
+            className="text-[11px] font-bold text-[var(--text-primary)] hover:text-red-500 hover:underline transition-colors text-left cursor-pointer"
+          >
+            {fullTeamLabel}
+          </button>
+        </div>
+      )}
+      {subteams.length > 0 && (
+        <div className="flex flex-wrap items-center gap-y-0.5 text-[11px] font-semibold text-[var(--text-primary)] dark:text-white">
+          {subteams.map((st, idx) => (
+            <React.Fragment key={st}>
+              {idx > 0 && (
+                <span className="text-[var(--text-muted)] mx-1 select-none">·</span>
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectSubteam(st);
+                }}
+                title={`Click to view students in ${st}`}
+                className="hover:text-red-500 dark:hover:text-red-400 hover:underline transition-colors cursor-pointer text-left"
+              >
+                {st}
+              </button>
+            </React.Fragment>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* 10. Sub-Team Students Popup (triggered by clicking an assigned sub-team name) */
+export const SubteamMembersPopup: React.FC<{
+  subteamName: string;
+  seasonRoster?: SeasonMember[];
+  profileMap: Map<string, Profile>;
+  onSelectMember?: (participant: ParticipantRef) => void;
+  onClose: () => void;
+}> = ({
+  subteamName,
+  seasonRoster = [],
+  profileMap,
+  onSelectMember,
+  onClose,
+}) => {
+  const isFullTeam = subteamName.toLowerCase() === FULL_TEAM_LABEL.toLowerCase();
+  const isLeadsSubteam = subteamName.toLowerCase() === 'leads';
+
+  const matchingMembers = useMemo(() => {
+    const key = subteamName.toLowerCase();
+    const list = isFullTeam
+      ? [...seasonRoster]
+      : seasonRoster.filter(
+          (m) =>
+            (m.subteams || []).some((st) => st.toLowerCase() === key) ||
+            (m.lead_for || []).some((lf) => lf.toLowerCase() === key) ||
+            (isLeadsSubteam && (m.lead_for?.length || 0) > 0),
+        );
+
+    return list.sort((a, b) => {
+      const aLead = (a.lead_for || []).some((lf) =>
+        isFullTeam || isLeadsSubteam ? true : lf.toLowerCase() === key,
+      );
+      const bLead = (b.lead_for || []).some((lf) =>
+        isFullTeam || isLeadsSubteam ? true : lf.toLowerCase() === key,
+      );
+      if (aLead !== bLead) return aLead ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [seasonRoster, subteamName, isFullTeam, isLeadsSubteam]);
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md surface-card rounded-2xl p-6 animate-modal-pop max-h-[85vh] flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3 pb-4 border-b border-[var(--border-hairline)]">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-red-600/15 border border-red-600/30 text-red-500 flex items-center justify-center shrink-0">
+              {isFullTeam ? (
+                <Users className="w-5 h-5" />
+              ) : (
+                <Layers className="w-5 h-5" />
+              )}
+            </div>
+            <div>
+              <h3 className="text-base font-bold">{subteamName}</h3>
+              <p className="text-xs font-mono-tabular text-[var(--text-muted)]">
+                {matchingMembers.length}{' '}
+                {matchingMembers.length === 1 ? 'student' : 'students'} in this{' '}
+                {isFullTeam ? 'season' : 'sub-team'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="btn-alive p-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+            aria-label="Close"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="pt-4 overflow-y-auto space-y-2 pr-1">
+          {matchingMembers.length === 0 ? (
+            <div className="py-8 text-center text-xs text-[var(--text-muted)]">
+              No students are assigned to <strong>{subteamName}</strong> in this season’s roster yet.
+            </div>
+          ) : (
+            matchingMembers.map((m) => {
+              const leadRoles = m.lead_for || [];
+              const isLeadForThis = leadRoles.some(
+                (lf) =>
+                  isFullTeam ||
+                  isLeadsSubteam ||
+                  lf.toLowerCase() === subteamName.toLowerCase(),
+              );
+              const participant = seasonMemberToParticipant(m);
+              const content = (
+                <>
+                  <AvatarCircle
+                    participant={participant}
+                    profileMap={profileMap}
+                    size="sm"
+                  />
+                  <div className="min-w-0 flex-1 text-left">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-bold text-[var(--text-primary)] truncate">
+                        {m.name}
+                      </span>
+                      {isLeadForThis && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-500 text-[10px] font-semibold shrink-0">
+                          <Crown className="w-2.5 h-2.5" />
+                          {leadRoles.join(', ')}
+                        </span>
+                      )}
+                    </div>
+                    {m.subteams.length > 0 && (
+                      <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                        {m.subteams.join(' · ')}
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+
+              if (onSelectMember) {
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => onSelectMember(participant)}
+                    title={`Click to view ${m.name}'s profile`}
+                    className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-red-500/60 flex items-center gap-3 transition-colors"
+                  >
+                    {content}
+                  </button>
+                );
+              }
+
+              return (
+                <div
+                  key={m.id}
+                  className="px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex items-center gap-3"
+                >
+                  {content}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+

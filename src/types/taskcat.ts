@@ -32,11 +32,20 @@ export interface Profile {
   updated_at: string;
 }
 
+export interface SeasonMember {
+  id: string;
+  name: string;
+  subteams: string[];
+  lead_for?: string[];
+  avatar_url?: string | null;
+  profile_id?: string | null;
+}
+
 export interface Season {
   id: string;
   name: string;
   description: string;
-  visible_columns: ColumnKey[];
+  visible_columns: string[];
   created_by: string | null;
   created_at: string;
   updated_at: string;

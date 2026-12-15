@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
 import { Calendar, FolderKanban, Plus, ArrowRight, X } from 'lucide-react';
+import { encodeSeasonMetadata, normalizeSeasonMembers } from '../lib/roster';
 import { createDefaultGanttWeeks, formatTimestamp } from '../lib/wbs';
 import { getSupabaseClient } from '../lib/supabase';
-import type { Profile, Season } from '../types/taskcat';
+import type { Profile, Season, SeasonMember } from '../types/taskcat';
+import { SeasonRosterEditor } from './SeasonRosterEditor';
 
 interface HomeSeasonsProps {
   seasons: Season[];
   loading: boolean;
   profile: Profile;
+  subteamOptions: string[];
   onOpenSeason: (seasonId: string) => void;
   onSeasonCreated: (season: Season) => void;
 }
@@ -16,6 +19,7 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
   seasons,
   loading,
   profile,
+  subteamOptions,
   onOpenSeason,
   onSeasonCreated,
 }) => {
@@ -23,6 +27,7 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [kickoffDate, setKickoffDate] = useState('');
+  const [rosterMembers, setRosterMembers] = useState<SeasonMember[]>([]);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
 
@@ -39,11 +44,13 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
     setCreating(true);
     setError('');
     try {
+      const cleanRoster = normalizeSeasonMembers(rosterMembers);
       const { data: season, error: insertErr } = await supabase
         .from('seasons')
         .insert({
           name: name.trim(),
           description: description.trim(),
+          visible_columns: encodeSeasonMetadata(cleanRoster, {}),
           created_by: profile.id,
         })
         .select('*')
@@ -64,13 +71,16 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
         user_id: profile.id,
         actor_name: profile.display_name,
         action_type: 'season_created',
-        summary: `Created season "${season.name}"`,
-        details: { season_name: season.name },
+        summary: `Created season "${season.name}" (${cleanRoster.length} team ${
+          cleanRoster.length === 1 ? 'member' : 'members'
+        })`,
+        details: { season_name: season.name, member_count: cleanRoster.length },
       });
 
       setName('');
       setDescription('');
       setKickoffDate('');
+      setRosterMembers([]);
       setShowCreate(false);
       onSeasonCreated(season as Season);
     } catch (err) {
@@ -164,7 +174,7 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
           onClick={() => setShowCreate(false)}
         >
           <div
-            className="w-full max-w-md surface-card rounded-2xl p-6 animate-modal-pop"
+            className="w-full max-w-2xl surface-card rounded-2xl p-6 animate-modal-pop max-h-[90vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between pb-4 border-b border-[var(--border-hairline)]">
@@ -219,6 +229,16 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
                 <p className="text-[11px] text-[var(--text-muted)] mt-1">
                   Defaults to Kickoff Saturday and populates Build Weeks 1–7 and Comp Weeks 0–7 (any start day allowed, editable anytime).
                 </p>
+              </div>
+
+              <div className="pt-2 border-t border-[var(--border-hairline)]">
+                <SeasonRosterEditor
+                  members={rosterMembers}
+                  onChange={setRosterMembers}
+                  subteamOptions={subteamOptions}
+                  existingSeasons={seasons}
+                  seasonNameForExport={name.trim() || 'New Season'}
+                />
               </div>
 
               {error && (

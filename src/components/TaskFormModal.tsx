@@ -26,9 +26,11 @@ import type {
   GanttWeek,
   ParticipantRef,
   Profile,
+  SeasonMember,
   TaskGroup,
   TaskStatus,
 } from '../types/taskcat';
+import { CustomSelect } from './CustomSelect';
 import { ParticipantPicker } from './ParticipantPicker';
 
 export interface TaskFormPayload {
@@ -51,10 +53,11 @@ interface TaskFormModalProps {
   defaultGroupId: string;
   defaultParentTaskId?: string | null;
   groups: TaskGroup[];
+  groupDefaultManagers?: Record<string, ParticipantRef>;
   weeks?: GanttWeek[];
   subteamOptions?: string[];
+  seasonRoster: SeasonMember[];
   currentUser: Profile;
-  profiles: Profile[];
   onSave: (payload: TaskFormPayload) => Promise<void>;
   onClose: () => void;
 }
@@ -65,17 +68,24 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   defaultGroupId,
   defaultParentTaskId = null,
   groups,
+  groupDefaultManagers = {},
   weeks = [],
   subteamOptions = DEFAULT_SUBTEAMS,
+  seasonRoster,
   currentUser,
-  profiles,
   onSave,
   onClose,
 }) => {
   const [groupId, setGroupId] = useState(initialTask?.group_id || defaultGroupId);
   const [name, setName] = useState(initialTask?.name || '');
   const [notes, setNotes] = useState(initialTask?.notes || '');
-  const [managers, setManagers] = useState<ParticipantRef[]>(initialTask?.managers || []);
+  const [managers, setManagers] = useState<ParticipantRef[]>(() => {
+    if (mode === 'edit') return initialTask?.managers || [];
+    const initialGroupId = initialTask?.group_id || defaultGroupId;
+    const defMgr = groupDefaultManagers[initialGroupId];
+    return defMgr ? [defMgr] : [];
+  });
+  const [managersDirty, setManagersDirty] = useState(false);
   const [assignees, setAssignees] = useState<ParticipantRef[]>(() =>
     initialTask ? getTaskMemberAssignees(initialTask) : [],
   );
@@ -275,18 +285,25 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                 Task Group
               </label>
-              <select
+              <CustomSelect
                 value={groupId}
                 disabled={Boolean(defaultParentTaskId)}
-                onChange={(e) => setGroupId(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm focus:outline-none focus:border-red-500 disabled:opacity-60"
-              >
-                {groups.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
-              </select>
+                ariaLabel="Task Group"
+                tone="elevated"
+                size="sm"
+                className="w-full"
+                onChange={(nextGroupId) => {
+                  setGroupId(nextGroupId);
+                  if (mode === 'create' && !managersDirty) {
+                    const nextDefault = groupDefaultManagers[nextGroupId];
+                    setManagers(nextDefault ? [nextDefault] : []);
+                  }
+                }}
+                options={groups.map((g) => ({
+                  value: g.id,
+                  label: g.name,
+                }))}
+              />
             </div>
           </div>
 
@@ -531,14 +548,19 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
               label="Task Manager(s)"
               selected={managers}
               currentUser={currentUser}
-              profiles={profiles}
-              onChange={setManagers}
+              roster={seasonRoster}
+              subteamOptions={subteamOptions}
+              onChange={(next) => {
+                setManagersDirty(true);
+                setManagers(next);
+              }}
             />
             <ParticipantPicker
               label="Assigned To"
               selected={assignees}
               currentUser={currentUser}
-              profiles={profiles}
+              roster={seasonRoster}
+              subteamOptions={subteamOptions}
               onChange={setAssignees}
             />
           </div>

@@ -7,25 +7,34 @@ import {
   GanttChartSquare,
   History,
   ListTree,
-  SlidersHorizontal,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
+import {
+  encodeSeasonMetadata,
+  normalizeSeasonMembers,
+  parseGroupDefaultManagers,
+  parseSeasonRoster,
+  seasonMemberToParticipant,
+} from '../lib/roster';
 import { getSupabaseClient } from '../lib/supabase';
 import { buildComputedTasksByGroup } from '../lib/wbs';
 import type {
   ActivityLog,
   ColorMode,
-  ColumnKey,
   GanttWeek,
+  ParticipantRef,
   Profile,
   Season,
+  SeasonMember,
   Task,
   TaskGroup,
 } from '../types/taskcat';
 import { ActivityLogTab } from './ActivityLogTab';
 import { GanttChartTab } from './GanttChartTab';
 import { OverviewTab } from './OverviewTab';
+import { SeasonRosterEditor } from './SeasonRosterEditor';
 import { TaskChartTab } from './TaskChartTab';
 import { TodoListTab } from './TodoListTab';
 
@@ -34,33 +43,28 @@ export type SeasonTabId = 'overview' | 'tasks' | 'gantt' | 'todo' | 'activity';
 interface SeasonWorkspaceProps {
   seasonId: string;
   activeTab: SeasonTabId;
+  allSeasons: Season[];
   profiles: Profile[];
   currentUser: Profile;
   subteamOptions: string[];
   colorMode: ColorMode;
   onChangeTab: (tab: SeasonTabId) => void;
   onBackHome: () => void;
+  onSeasonUpdated?: (season: Season) => void;
   onSeasonDeleted: () => void;
 }
-
-const COLUMN_OPTIONS: { key: ColumnKey; label: string }[] = [
-  { key: 'wbs', label: 'WBS Number' },
-  { key: 'name', label: 'Task Name' },
-  { key: 'managers', label: 'Managers' },
-  { key: 'assignees', label: 'Assigned To' },
-  { key: 'start_date', label: 'Assigned Days' },
-  { key: 'status', label: 'Status' },
-];
 
 export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
   seasonId,
   activeTab,
+  allSeasons,
   profiles,
   currentUser,
   subteamOptions,
   colorMode,
   onChangeTab,
   onBackHome,
+  onSeasonUpdated,
   onSeasonDeleted,
 }) => {
   const [season, setSeason] = useState<Season | null>(null);
@@ -74,8 +78,11 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
 
-  const [showSettings, setShowSettings] = useState(false);
+  const [showRosterModal, setShowRosterModal] = useState(false);
+  const [rosterDraft, setRosterDraft] = useState<SeasonMember[]>([]);
+  const [savingRoster, setSavingRoster] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [focusedGanttTaskId, setFocusedGanttTaskId] = useState<string | null>(null);
 
   const loadSeasonBundle = useCallback(async () => {
     const supabase = getSupabaseClient();
@@ -128,6 +135,11 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
       )
       .on(
         'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'seasons', filter: `id=eq.${seasonId}` },
+        () => loadSeasonBundle(),
+      )
+      .on(
+        'postgres_changes',
         { event: '*', schema: 'public', table: 'activity_logs', filter: `season_id=eq.${seasonId}` },
         () => loadSeasonBundle(),
       )
@@ -150,6 +162,9 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
 
   const profileMap = useMemo(() => new Map(profiles.map((p) => [p.id, p])), [profiles]);
 
+  const seasonRoster = useMemo(() => parseSeasonRoster(season), [season]);
+  const groupDefaultManagers = useMemo(() => parseGroupDefaultManagers(season), [season]);
+
   const handleSaveSeasonMeta = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!season || !editName.trim()) return;
@@ -167,7 +182,11 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
       .select('*')
       .single();
 
-    if (data) setSeason(data as Season);
+    if (data) {
+      const updated = data as Season;
+      setSeason(updated);
+      onSeasonUpdated?.(updated);
+    }
     await supabase.from('activity_logs').insert({
       season_id: season.id,
       user_id: currentUser.id,
@@ -180,39 +199,97 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
     await loadSeasonBundle();
   };
 
-  const toggleColumn = async (col: ColumnKey) => {
+  const handleOpenRosterModal = () => {
+    setRosterDraft(
+      seasonRoster.map((m) => ({
+        ...m,
+        subteams: [...m.subteams],
+        lead_for: [...(m.lead_for || [])],
+      })),
+    );
+    setShowRosterModal(true);
+  };
+
+  const handleSaveRoster = async () => {
     if (!season) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    const current = new Set<ColumnKey>(
-      season.visible_columns?.length
-        ? season.visible_columns
-        : ['wbs', 'name', 'managers', 'assignees', 'start_date', 'status'],
-    );
-    if (col === 'start_date') {
-      const hasDays = current.has('start_date') || current.has('end_date');
-      if (hasDays) {
-        if (current.size <= 1) return;
-        current.delete('start_date');
-        current.delete('end_date');
-      } else {
-        current.add('start_date');
+    setSavingRoster(true);
+    try {
+      const cleanRoster = normalizeSeasonMembers(rosterDraft);
+      const rosterById = new Map(cleanRoster.map((m) => [m.id, m]));
+      const syncedGroupManagers: Record<string, ParticipantRef> = {};
+      for (const [gId, mgr] of Object.entries(groupDefaultManagers)) {
+        const matched = rosterById.get(mgr.id);
+        if (matched) {
+          syncedGroupManagers[gId] = seasonMemberToParticipant(matched);
+        }
       }
-    } else if (current.has(col)) {
-      if (current.size <= 1) return; // Keep at least 1 column visible
-      current.delete(col);
-    } else {
-      current.add(col);
+      const encoded = encodeSeasonMetadata(cleanRoster, syncedGroupManagers);
+
+      const { data } = await supabase
+        .from('seasons')
+        .update({
+          visible_columns: encoded,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', season.id)
+        .select('*')
+        .single();
+
+      if (data) {
+        const updated = data as Season;
+        setSeason(updated);
+        onSeasonUpdated?.(updated);
+      }
+
+      // Keep existing task participant display names synced if any roster member was renamed
+      const nameById = new Map(cleanRoster.map((m) => [m.id, m.name]));
+      const tasksToSync = tasks.filter((t) => {
+        const mgrChanged = (t.managers || []).some(
+          (p) => nameById.has(p.id) && nameById.get(p.id) !== p.name,
+        );
+        const assChanged = (t.assignees || []).some(
+          (p) => nameById.has(p.id) && nameById.get(p.id) !== p.name,
+        );
+        return mgrChanged || assChanged;
+      });
+
+      if (tasksToSync.length > 0) {
+        await Promise.all(
+          tasksToSync.map((t) =>
+            supabase
+              .from('tasks')
+              .update({
+                managers: (t.managers || []).map((p) =>
+                  nameById.has(p.id) ? { ...p, name: nameById.get(p.id)! } : p,
+                ),
+                assignees: (t.assignees || []).map((p) =>
+                  nameById.has(p.id) ? { ...p, name: nameById.get(p.id)! } : p,
+                ),
+              })
+              .eq('id', t.id),
+          ),
+        );
+      }
+
+      await supabase.from('activity_logs').insert({
+        season_id: season.id,
+        user_id: currentUser.id,
+        actor_name: currentUser.display_name,
+        action_type: 'season_roster_updated',
+        summary: `Updated team member list (${cleanRoster.length} ${
+          cleanRoster.length === 1 ? 'member' : 'members'
+        })`,
+        details: { member_count: cleanRoster.length },
+      });
+
+      setShowRosterModal(false);
+      await loadSeasonBundle();
+    } finally {
+      setSavingRoster(false);
     }
-    const nextCols = Array.from(current);
-    const { data } = await supabase
-      .from('seasons')
-      .update({ visible_columns: nextCols })
-      .eq('id', season.id)
-      .select('*')
-      .single();
-    if (data) setSeason(data as Season);
   };
 
   const handleDeleteSeason = async () => {
@@ -296,11 +373,11 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setShowSettings(true)}
+            onClick={handleOpenRosterModal}
             className="btn-alive px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-red-500 text-xs font-semibold inline-flex items-center gap-1.5"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            Display Columns
+            <Users className="w-3.5 h-3.5 text-red-500" />
+            Team Members ({seasonRoster.length})
           </button>
           <button
             type="button"
@@ -341,6 +418,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           groups={groups}
           tasks={allComputedTasks}
           profiles={profiles}
+          seasonRoster={seasonRoster}
           colorMode={colorMode}
         />
       )}
@@ -348,6 +426,8 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
       {activeTab === 'tasks' && (
         <TaskChartTab
           season={season}
+          seasonRoster={seasonRoster}
+          groupDefaultManagers={groupDefaultManagers}
           groups={groups}
           weeks={weeks}
           subteamOptions={subteamOptions}
@@ -357,6 +437,10 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           profileMap={profileMap}
           currentUser={currentUser}
           activityLogs={logs}
+          onSeasonUpdated={(updated) => {
+            setSeason(updated);
+            onSeasonUpdated?.(updated);
+          }}
           onRefreshData={loadSeasonBundle}
         />
       )}
@@ -364,6 +448,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
       {activeTab === 'gantt' && (
         <GanttChartTab
           season={season}
+          seasonRoster={seasonRoster}
           groups={groups}
           computedByGroup={computedByGroup}
           allComputedTasks={allComputedTasks}
@@ -372,6 +457,8 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           profiles={profiles}
           profileMap={profileMap}
           currentUser={currentUser}
+          focusedTaskId={focusedGanttTaskId}
+          onClearFocusedTask={() => setFocusedGanttTaskId(null)}
           onRefreshData={loadSeasonBundle}
         />
       )}
@@ -379,11 +466,17 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
       {activeTab === 'todo' && (
         <TodoListTab
           season={season}
+          seasonRoster={seasonRoster}
+          subteamOptions={subteamOptions}
           groups={groups}
           weeks={weeks}
           allComputedTasks={allComputedTasks}
           profileMap={profileMap}
           currentUser={currentUser}
+          onViewInGantt={(taskId) => {
+            setFocusedGanttTaskId(taskId);
+            onChangeTab('gantt');
+          }}
           onRefreshData={loadSeasonBundle}
         />
       )}
@@ -450,47 +543,58 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Season Settings (Visible Columns) Modal */}
-      {showSettings && (
+      {/* Edit Season Team Members Modal */}
+      {showRosterModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
-          onClick={() => setShowSettings(false)}
+          onClick={() => setShowRosterModal(false)}
         >
           <div
-            className="w-full max-w-sm surface-card rounded-2xl p-6 animate-modal-pop"
+            className="w-full max-w-2xl surface-card rounded-2xl p-6 animate-modal-pop max-h-[90vh] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
-              <h3 className="text-base font-bold">Task Chart Columns</h3>
-              <button type="button" onClick={() => setShowSettings(false)}>
-                <X className="w-4 h-4 text-[var(--text-muted)]" />
+              <div>
+                <h3 className="text-base font-bold">Season Team Members · {season.name}</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Manage names, sub-team affiliations, and export/import rosters for this season.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRosterModal(false)}
+                className="btn-alive p-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-xs text-[var(--text-muted)] mt-3 mb-3">
-              Choose which task fields appear in this season’s Task Chart tables.
-            </p>
-            <div className="space-y-2">
-              {COLUMN_OPTIONS.map((col) => {
-                const checked =
-                  col.key === 'start_date'
-                    ? (season.visible_columns || []).includes('start_date') ||
-                      (season.visible_columns || []).includes('end_date')
-                    : (season.visible_columns || []).includes(col.key);
-                return (
-                  <label
-                    key={col.key}
-                    className="flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs font-medium cursor-pointer"
-                  >
-                    <span>{col.label}</span>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleColumn(col.key)}
-                      className="accent-red-600 rounded"
-                    />
-                  </label>
-                );
-              })}
+
+            <div className="flex-1 overflow-y-auto pt-4 pr-1">
+              <SeasonRosterEditor
+                members={rosterDraft}
+                onChange={setRosterDraft}
+                subteamOptions={subteamOptions}
+                existingSeasons={allSeasons.filter((s) => s.id !== season.id)}
+                seasonNameForExport={season.name}
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-4 mt-4 border-t border-[var(--border-hairline)]">
+              <button
+                type="button"
+                onClick={() => setShowRosterModal(false)}
+                className="btn-alive px-4 py-2 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingRoster}
+                onClick={handleSaveRoster}
+                className="btn-alive px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold disabled:opacity-60"
+              >
+                {savingRoster ? 'Saving...' : 'Save Team List'}
+              </button>
             </div>
           </div>
         </div>

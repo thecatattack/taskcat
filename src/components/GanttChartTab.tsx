@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -31,15 +31,23 @@ import type {
   ParticipantRef,
   Profile,
   Season,
+  SeasonMember,
   TaskGroup,
   TaskStatus,
 } from '../types/taskcat';
 import { AvatarStack } from './AvatarChip';
 import { TaskFormModal, type TaskFormPayload } from './TaskFormModal';
-import { MemberProfilePopup, TaskNotesPopup, TaskStatusPopup } from './TaskPopups';
+import {
+  ClickableSubteamNames,
+  MemberProfilePopup,
+  SubteamMembersPopup,
+  TaskNotesPopup,
+  TaskStatusPopup,
+} from './TaskPopups';
 
 interface GanttChartTabProps {
   season: Season;
+  seasonRoster: SeasonMember[];
   groups: TaskGroup[];
   computedByGroup: Map<string, ComputedTask[]>;
   allComputedTasks: ComputedTask[];
@@ -48,6 +56,8 @@ interface GanttChartTabProps {
   profiles: Profile[];
   profileMap: Map<string, Profile>;
   currentUser: Profile;
+  focusedTaskId?: string | null;
+  onClearFocusedTask?: () => void;
   onRefreshData: () => Promise<void>;
 }
 
@@ -62,14 +72,16 @@ type GanttRow =
 
 export const GanttChartTab: React.FC<GanttChartTabProps> = ({
   season,
+  seasonRoster,
   groups,
   computedByGroup,
   allComputedTasks,
   weeks,
   subteamOptions,
-  profiles,
   profileMap,
   currentUser,
+  focusedTaskId,
+  onClearFocusedTask,
   onRefreshData,
 }) => {
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
@@ -81,6 +93,11 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
   const [statusTask, setStatusTask] = useState<ComputedTask | null>(null);
   const [notesTask, setNotesTask] = useState<ComputedTask | null>(null);
   const [selectedParticipant, setSelectedParticipant] = useState<ParticipantRef | null>(null);
+  const [selectedSubteam, setSelectedSubteam] = useState<string | null>(null);
+  const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null);
+
+  const scrollViewportRef = useRef<HTMLDivElement | null>(null);
+  const rowElementByTaskId = useRef<Map<string, HTMLDivElement>>(new Map());
 
   const activeSelectedTask = useMemo(
     () =>
@@ -214,6 +231,56 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
 
     return map;
   }, [rows, allDays, timelineStart, dayIndexByDate]);
+
+  // Expand collapsed ancestors if a focused task is requested
+  useEffect(() => {
+    if (!focusedTaskId) return;
+    const taskById = new Map(allComputedTasks.map((t) => [t.id, t]));
+    const ancestorsToExpand: string[] = [];
+    let curr = taskById.get(focusedTaskId);
+    while (curr?.parent_task_id) {
+      ancestorsToExpand.push(curr.parent_task_id);
+      curr = taskById.get(curr.parent_task_id);
+    }
+    if (ancestorsToExpand.length > 0) {
+      setCollapsedIds((prev) => {
+        const hasAnyCollapsed = ancestorsToExpand.some((id) => prev.has(id));
+        if (!hasAnyCollapsed) return prev;
+        const next = new Set(prev);
+        ancestorsToExpand.forEach((id) => next.delete(id));
+        return next;
+      });
+    }
+  }, [focusedTaskId, allComputedTasks]);
+
+  // Scroll focused task row and its bar segment into view, highlight briefly, then clear request
+  useEffect(() => {
+    if (!focusedTaskId) return;
+    const rowEl = rowElementByTaskId.current.get(focusedTaskId);
+    if (!rowEl) return;
+
+    const rafId = window.requestAnimationFrame(() => {
+      rowEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      const viewport = scrollViewportRef.current;
+      const geo = barGeometryByTaskId.get(focusedTaskId);
+      if (viewport && geo && geo.segments.length > 0) {
+        const firstSeg = geo.segments[0];
+        const visibleTimelineW = Math.max(200, viewport.clientWidth - LABEL_COL_WIDTH);
+        const targetLeft = Math.max(0, firstSeg.left - Math.round(visibleTimelineW / 3));
+        viewport.scrollTo({ left: targetLeft, behavior: 'smooth' });
+      }
+      setHighlightedTaskId(focusedTaskId);
+      onClearFocusedTask?.();
+    });
+
+    return () => window.cancelAnimationFrame(rafId);
+  }, [focusedTaskId, rows, barGeometryByTaskId, onClearFocusedTask]);
+
+  useEffect(() => {
+    if (!highlightedTaskId) return;
+    const timer = window.setTimeout(() => setHighlightedTaskId(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [highlightedTaskId]);
 
   const toggleCollapse = (taskId: string) => {
     setCollapsedIds((prev) => {
@@ -465,7 +532,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
         </div>
       ) : (
         <div className="surface-card rounded-2xl overflow-hidden">
-          <div className="overflow-auto max-h-[72vh]">
+          <div ref={scrollViewportRef} className="overflow-auto max-h-[72vh]">
             <div
               className="relative"
               style={{ width: `${LABEL_COL_WIDTH + totalTimelineWidth}px` }}
@@ -594,16 +661,28 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                         ? 0
                         : t.progress_percent;
 
+                    const isHighlighted = highlightedTaskId === t.id;
+
                     return (
                       <div
                         key={`t-${t.id}-${idx}`}
+                        ref={(el) => {
+                          if (el) rowElementByTaskId.current.set(t.id, el);
+                          else rowElementByTaskId.current.delete(t.id);
+                        }}
                         style={{ height: `${ROW_HEIGHT}px` }}
-                        className="flex items-center border-b border-[var(--border-hairline)]/60 hover:bg-[var(--bg-elevated)]/30"
+                        className={`flex items-center border-b border-[var(--border-hairline)]/60 transition-colors ${
+                          isHighlighted
+                            ? 'bg-red-600/15 ring-1 ring-inset ring-red-500/60'
+                            : 'hover:bg-[var(--bg-elevated)]/30'
+                        }`}
                       >
                         {/* Sticky Task Name Column */}
                         <div
                           style={{ width: `${LABEL_COL_WIDTH}px` }}
-                          className="shrink-0 sticky left-0 z-20 h-full bg-[var(--bg-surface)] border-r border-[var(--border-hairline)] px-3 flex items-center gap-1.5"
+                          className={`shrink-0 sticky left-0 z-20 h-full border-r border-[var(--border-hairline)] px-3 flex items-center gap-1.5 transition-colors ${
+                            isHighlighted ? 'bg-red-950/20 dark:bg-red-950/35' : 'bg-[var(--bg-surface)]'
+                          }`}
                         >
                           <div
                             className="flex items-center gap-1 min-w-0 flex-1"
@@ -669,7 +748,9 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                                     backgroundColor: `${row.groupColor}33`,
                                     borderColor: row.groupColor,
                                   }}
-                                  className="btn-alive absolute top-1.5 bottom-1.5 rounded-md border overflow-hidden flex items-center justify-center px-1 z-10 text-left"
+                                  className={`btn-alive absolute top-1.5 bottom-1.5 rounded-md border overflow-hidden flex items-center justify-center px-1 z-10 text-left ${
+                                    isHighlighted ? 'ring-2 ring-red-500 ring-offset-1 ring-offset-transparent' : ''
+                                  }`}
                                   title={`${t.computed_wbs} ${t.name} · ${formatTaskDaysVerbose(getTaskScheduledDates(t))} (${pct}%)`}
                                 >
                                   <span
@@ -776,18 +857,17 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                 <div>
                   <div className="text-[var(--text-muted)] font-semibold mb-1.5">Team / Sub-Teams</div>
                   <div className="space-y-0.5">
-                    {isTaskAssignedToFullTeam(activeSelectedTask) && (
-                      <p className="font-bold text-[var(--text-primary)]">
-                        Full Team (Everyone)
-                      </p>
-                    )}
-                    {getTaskSubteams(activeSelectedTask).length > 0 ? (
-                      <p className="font-semibold text-[var(--text-primary)] dark:text-white">
-                        {getTaskSubteams(activeSelectedTask).join(' · ')}
-                      </p>
-                    ) : !isTaskAssignedToFullTeam(activeSelectedTask) ? (
+                    {isTaskAssignedToFullTeam(activeSelectedTask) ||
+                    getTaskSubteams(activeSelectedTask).length > 0 ? (
+                      <ClickableSubteamNames
+                        fullTeam={isTaskAssignedToFullTeam(activeSelectedTask)}
+                        fullTeamLabel="Full Team (Everyone)"
+                        subteams={getTaskSubteams(activeSelectedTask)}
+                        onSelectSubteam={setSelectedSubteam}
+                      />
+                    ) : (
                       <p className="text-[var(--text-muted)]">None</p>
-                    ) : null}
+                    )}
                   </div>
                 </div>
                 <div>
@@ -955,8 +1035,8 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
           groups={sortedGroups}
           weeks={weeks}
           subteamOptions={subteamOptions}
+          seasonRoster={seasonRoster}
           currentUser={currentUser}
-          profiles={profiles}
           onSave={handleSaveEditedTask}
           onClose={() => setEditingTask(null)}
         />
@@ -983,7 +1063,21 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
           participant={selectedParticipant}
           profileMap={profileMap}
           seasonTasks={allComputedTasks}
+          seasonRoster={seasonRoster}
           onClose={() => setSelectedParticipant(null)}
+        />
+      )}
+
+      {selectedSubteam && (
+        <SubteamMembersPopup
+          subteamName={selectedSubteam}
+          seasonRoster={seasonRoster}
+          profileMap={profileMap}
+          onSelectMember={(member) => {
+            setSelectedSubteam(null);
+            setSelectedParticipant(member);
+          }}
+          onClose={() => setSelectedSubteam(null)}
         />
       )}
     </div>

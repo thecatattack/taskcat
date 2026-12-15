@@ -11,7 +11,7 @@ import {
   PieController,
   Tooltip,
 } from 'chart.js';
-import { Calendar, ChevronLeft, ChevronRight, Users, X } from 'lucide-react';
+import { Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import {
   getTaskMemberAssignees,
   getTaskSubteams,
@@ -31,9 +31,15 @@ import type {
   ComputedTask,
   ParticipantRef,
   Profile,
+  SeasonMember,
   TaskGroup,
 } from '../types/taskcat';
-import { AvatarCircle, AvatarStack } from './AvatarChip';
+import { AvatarStack } from './AvatarChip';
+import {
+  ClickableSubteamNames,
+  MemberProfilePopup,
+  SubteamMembersPopup,
+} from './TaskPopups';
 
 Chart.register(
   ArcElement,
@@ -51,6 +57,7 @@ interface OverviewTabProps {
   groups: TaskGroup[];
   tasks: ComputedTask[];
   profiles: Profile[];
+  seasonRoster?: SeasonMember[];
   colorMode: ColorMode;
 }
 
@@ -58,10 +65,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   groups,
   tasks,
   profiles,
+  seasonRoster = [],
   colorMode,
 }) => {
-  const [selectedPersonKey, setSelectedPersonKey] = useState<string>('__all__');
-
   const todayDate = useMemo(() => new Date(), []);
   const todayStr = formatISODate(todayDate);
   const [calendarMonth, setCalendarMonth] = useState<{ year: number; month: number }>(() => ({
@@ -70,6 +76,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   }));
   const [hasManuallyNavigatedCalendar, setHasManuallyNavigatedCalendar] = useState(false);
   const [selectedCalendarDate, setSelectedCalendarDate] = useState<string | null>(null);
+  const [selectedParticipant, setSelectedParticipant] = useState<ParticipantRef | null>(null);
+  const [selectedSubteam, setSelectedSubteam] = useState<string | null>(null);
 
   const statusCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const groupCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -209,29 +217,6 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [profiles, tasks]);
-
-  const personStats = useMemo(() => {
-    if (selectedPersonKey === '__all__') {
-      return null;
-    }
-    const person = allParticipants.find((p) => p.id === selectedPersonKey);
-    const managed = tasks.filter((t) => (t.managers || []).some((m) => m.id === selectedPersonKey));
-    const assigned = tasks.filter((t) => (t.assignees || []).some((a) => a.id === selectedPersonKey));
-    const combinedMap = new Map<string, ComputedTask>();
-    for (const t of [...managed, ...assigned]) combinedMap.set(t.id, t);
-    const combined = Array.from(combinedMap.values());
-
-    return {
-      person,
-      managedCount: managed.length,
-      assignedCount: assigned.length,
-      totalUnique: combined.length,
-      done: combined.filter((t) => t.status === 'done').length,
-      inProgress: combined.filter((t) => t.status === 'in_progress').length,
-      notStarted: combined.filter((t) => t.status === 'not_started').length,
-      tasks: combined,
-    };
-  }, [selectedPersonKey, allParticipants, tasks]);
 
   // Render Chart.js visualizations
   useEffect(() => {
@@ -442,105 +427,6 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             )}
           </div>
         </div>
-      </div>
-
-      {/* Dedicated Account / Member Stats Filter */}
-      <div className="surface-card rounded-2xl p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[var(--border-hairline)]">
-          <div className="flex items-center gap-2.5">
-            <Users className="w-5 h-5 text-red-500" />
-            <div>
-              <h3 className="text-base font-bold">Member Activity & Task Stats</h3>
-              <p className="text-xs text-[var(--text-muted)]">
-                Filter any season account or typed teammate to inspect managed and assigned tasks.
-              </p>
-            </div>
-          </div>
-
-          <select
-            value={selectedPersonKey}
-            onChange={(e) => setSelectedPersonKey(e.target.value)}
-            className="px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm font-medium focus:outline-none focus:border-red-500 min-w-[220px]"
-          >
-            <option value="__all__">Select a team member...</option>
-            {allParticipants.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} {p.is_manual ? '(Typed Name)' : ''}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {!personStats ? (
-          <div className="py-8 text-center text-sm text-[var(--text-muted)]">
-            Choose a member from the dropdown above to see how many tasks they manage or are
-            assigned to, along with their status breakdown.
-          </div>
-        ) : (
-          <div className="pt-5 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                {personStats.person && (
-                  <AvatarCircle participant={personStats.person} size="md" />
-                )}
-                <div>
-                  <div className="text-base font-bold">{personStats.person?.name}</div>
-                  <div className="text-xs text-[var(--text-muted)]">
-                    {personStats.person?.is_manual ? 'Manually Added Teammate' : 'Registered Team Account'}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                <div className="px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-                  <div className="text-[11px] text-[var(--text-muted)]">Managing</div>
-                  <div className="text-lg font-bold font-mono-tabular">{personStats.managedCount}</div>
-                </div>
-                <div className="px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-                  <div className="text-[11px] text-[var(--text-muted)]">Assigned</div>
-                  <div className="text-lg font-bold font-mono-tabular">{personStats.assignedCount}</div>
-                </div>
-                <div className="px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-                  <div className="text-[11px] text-emerald-500">Done</div>
-                  <div className="text-lg font-bold font-mono-tabular">{personStats.done}</div>
-                </div>
-                <div className="px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-                  <div className="text-[11px] text-amber-500">In Progress</div>
-                  <div className="text-lg font-bold font-mono-tabular">{personStats.inProgress}</div>
-                </div>
-                <div className="px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-                  <div className="text-[11px] text-red-500">Not Started</div>
-                  <div className="text-lg font-bold font-mono-tabular">{personStats.notStarted}</div>
-                </div>
-              </div>
-            </div>
-
-            {personStats.tasks.length > 0 && (
-              <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-xl overflow-hidden">
-                {personStats.tasks.map((t) => (
-                  <div
-                    key={t.id}
-                    className="px-4 py-2.5 flex items-center justify-between gap-4 bg-[var(--bg-elevated)]/40 text-xs"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span className="font-mono-tabular text-[var(--text-muted)] shrink-0">
-                        {t.computed_wbs}
-                      </span>
-                      <span className="font-medium truncate">{t.name}</span>
-                    </div>
-                    <span className="font-mono-tabular shrink-0 text-[var(--text-secondary)]">
-                      {t.status === 'done'
-                        ? 'Done (100%)'
-                        : t.status === 'in_progress'
-                        ? `In Progress (${t.progress_percent}%)`
-                        : 'Not Started'}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Season Calendar UI */}
@@ -758,7 +644,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                             Managers:
                           </span>
                           <div className="mt-1">
-                            <AvatarStack participants={t.managers || []} profileMap={profileMap} />
+                            <AvatarStack
+                              participants={t.managers || []}
+                              profileMap={profileMap}
+                              maxVisible={8}
+                              onSelectParticipant={setSelectedParticipant}
+                            />
                           </div>
                         </div>
                         <div>
@@ -766,18 +657,20 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                             Assigned:
                           </span>
                           <div className="mt-1 space-y-1">
-                            {fullTeam && (
-                              <div className="text-[11px] font-bold text-[var(--text-primary)]">
-                                Full Team
-                              </div>
-                            )}
-                            {subteams.length > 0 && (
-                              <div className="text-[11px] font-semibold text-[var(--text-primary)] dark:text-white">
-                                {subteams.join(' · ')}
-                              </div>
+                            {(fullTeam || subteams.length > 0) && (
+                              <ClickableSubteamNames
+                                fullTeam={fullTeam}
+                                subteams={subteams}
+                                onSelectSubteam={setSelectedSubteam}
+                              />
                             )}
                             {members.length > 0 && (
-                              <AvatarStack participants={members} profileMap={profileMap} />
+                              <AvatarStack
+                                participants={members}
+                                profileMap={profileMap}
+                                maxVisible={8}
+                                onSelectParticipant={setSelectedParticipant}
+                              />
                             )}
                             {!fullTeam && subteams.length === 0 && members.length === 0 && (
                               <span className="text-[var(--text-muted)]">Unassigned</span>
@@ -801,6 +694,29 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {selectedParticipant && (
+        <MemberProfilePopup
+          participant={selectedParticipant}
+          profileMap={profileMap}
+          seasonTasks={tasks}
+          seasonRoster={seasonRoster}
+          onClose={() => setSelectedParticipant(null)}
+        />
+      )}
+
+      {selectedSubteam && (
+        <SubteamMembersPopup
+          subteamName={selectedSubteam}
+          seasonRoster={seasonRoster}
+          profileMap={profileMap}
+          onSelectMember={(member) => {
+            setSelectedSubteam(null);
+            setSelectedParticipant(member);
+          }}
+          onClose={() => setSelectedSubteam(null)}
+        />
       )}
     </div>
   );

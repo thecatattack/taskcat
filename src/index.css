@@ -2,6 +2,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  color-scheme: light;
   --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
   --font-sans: "DM Sans", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", monospace;
@@ -18,9 +19,13 @@
   --accent-hover: #b91c1c;
   --accent-soft: rgba(220, 38, 38, 0.1);
   --pattern-color: rgba(220, 38, 38, 0.045);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(100, 116, 139, 0.35);
+  --scrollbar-thumb-hover: rgba(220, 38, 38, 0.72);
 }
 
 html.dark {
+  color-scheme: dark;
   --bg-canvas: #0b0b0d;
   --bg-surface: #141418;
   --bg-elevated: #1c1c22;
@@ -32,6 +37,9 @@ html.dark {
   --accent-hover: #ef4444;
   --accent-soft: rgba(220, 38, 38, 0.16);
   --pattern-color: rgba(220, 38, 38, 0.08);
+  --scrollbar-track: rgba(255, 255, 255, 0.02);
+  --scrollbar-thumb: #32323e;
+  --scrollbar-thumb-hover: rgba(220, 38, 38, 0.78);
 }
 
 /* Theme Preset 2: High-Contrast Matte */
@@ -44,6 +52,8 @@ html.dark[data-theme="high-contrast-matte"] {
   --bg-surface: #101013;
   --bg-elevated: #18181d;
   --border-hairline: #2a2a32;
+  --scrollbar-track: rgba(255, 255, 255, 0.02);
+  --scrollbar-thumb: #383844;
 }
 
 /* Theme Preset 3: Slate Circuit */
@@ -64,6 +74,56 @@ html.dark[data-theme="slate-circuit"] {
   --accent-hover: #fb7185;
   --accent-soft: rgba(244, 63, 94, 0.16);
   --pattern-color: rgba(244, 63, 94, 0.08);
+  --scrollbar-track: rgba(148, 163, 184, 0.04);
+  --scrollbar-thumb: #334155;
+  --scrollbar-thumb-hover: rgba(244, 63, 94, 0.78);
+}
+
+/* Global Custom Scrollbars matching TaskCat Themes */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  transition: background-color 150ms ease;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--accent-primary);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Baseline native select / option theme fallback */
+select {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+select option {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
 }
 
 body {

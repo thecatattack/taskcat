@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { Ban, Moon, Sun } from 'lucide-react';
 import { AdminConsole } from './components/AdminConsole';
@@ -11,8 +11,6 @@ import { SeasonWorkspace, type SeasonTabId } from './components/SeasonWorkspace'
 import { TaskCatLogo } from './components/TaskCatLogo';
 import {
   DEFAULT_SUBTEAMS,
-  cacheProfileSubteams,
-  getProfileSubteams,
   normalizeSubteamList,
 } from './lib/subteams';
 import { getSupabaseClient } from './lib/supabase';
@@ -76,7 +74,6 @@ export default function App() {
   const [subteamOptions, setSubteamOptions] = useState<string[]>(DEFAULT_SUBTEAMS);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [confirmOAuthName, setConfirmOAuthName] = useState<string | null>(null);
-  const [onboardingSubteams, setOnboardingSubteams] = useState<string[]>([]);
   const [onboardingError, setOnboardingError] = useState('');
   const [savingOnboarding, setSavingOnboarding] = useState(false);
 
@@ -225,9 +222,6 @@ export default function App() {
           setProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
           if (updated.id === currentUser.id) {
             setCurrentUser(updated);
-            if (Array.isArray(updated.subteams)) {
-              cacheProfileSubteams(updated.id, updated.subteams);
-            }
           }
         },
       )
@@ -237,15 +231,6 @@ export default function App() {
       supabase.removeChannel(channel);
     };
   }, [currentUser]);
-
-  const userSubteams = useMemo(
-    () =>
-      getProfileSubteams(
-        currentUser,
-        (session?.user?.user_metadata as Record<string, unknown> | undefined) || null,
-      ),
-    [currentUser, session?.user?.user_metadata],
-  );
 
   const route = parseHashRoute(passkeyVerified, Boolean(session));
   void hashTick;
@@ -275,43 +260,6 @@ export default function App() {
     if (data) {
       setCurrentUser(data as Profile);
       localStorage.setItem(`taskcat_name_confirmed_${currentUser.id}`, 'true');
-    }
-  };
-
-  const handleUpdateSubteams = async (nextSubteams: string[]) => {
-    const supabase = getSupabaseClient();
-    if (!supabase || !currentUser) return;
-
-    const clean = normalizeSubteamList(nextSubteams);
-    if (clean.length === 0) {
-      throw new Error('Select at least one sub-team for your account.');
-    }
-
-    cacheProfileSubteams(currentUser.id, clean);
-
-    const { error: authErr } = await supabase.auth.updateUser({
-      data: { subteams: clean },
-    });
-    if (authErr) throw new Error(authErr.message);
-
-    // Sync to profiles.subteams when column exists; fail gracefully if SQL migration wasn't run yet
-    const { data: profData, error: profErr } = await supabase
-      .from('profiles')
-      .update({ subteams: clean })
-      .eq('id', currentUser.id)
-      .select('*')
-      .single();
-
-    if (!profErr && profData) {
-      setCurrentUser(profData as Profile);
-      setProfiles((prev) =>
-        prev.map((p) => (p.id === currentUser.id ? (profData as Profile) : p)),
-      );
-    } else {
-      setCurrentUser((prev) => (prev ? { ...prev, subteams: clean } : prev));
-      setProfiles((prev) =>
-        prev.map((p) => (p.id === currentUser.id ? { ...p, subteams: clean } : p)),
-      );
     }
   };
 
@@ -451,7 +399,6 @@ export default function App() {
           />
         ) : route.view === 'auth' ? (
           <AuthScreen
-            subteamOptions={subteamOptions}
             onSuccess={() => navigateHash('/home')}
             onResetPasskey={handleResetPasskey}
           />
@@ -466,12 +413,16 @@ export default function App() {
           <SeasonWorkspace
             seasonId={route.seasonId}
             activeTab={route.tab}
+            allSeasons={seasons}
             profiles={profiles}
             currentUser={currentUser}
             subteamOptions={subteamOptions}
             colorMode={colorMode}
             onChangeTab={(tab) => navigateHash(`/season/${route.seasonId}/${tab}`)}
             onBackHome={() => navigateHash('/home')}
+            onSeasonUpdated={(updated) =>
+              setSeasons((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
+            }
             onSeasonDeleted={() => {
               loadDirectoryAndSeasons(currentUser.id);
               navigateHash('/home');
@@ -482,6 +433,7 @@ export default function App() {
             seasons={seasons}
             loading={loadingSeasons}
             profile={currentUser}
+            subteamOptions={subteamOptions}
             onOpenSeason={(id) => navigateHash(`/season/${id}/overview`)}
             onSeasonCreated={(created) => {
               setSeasons((prev) => [created, ...prev]);
@@ -499,127 +451,72 @@ export default function App() {
       {showProfileModal && currentUser && (
         <ProfileSettingsModal
           profile={currentUser}
-          subteamOptions={subteamOptions}
-          userSubteams={userSubteams}
           themePreset={themePreset}
           colorMode={colorMode}
           onChangeTheme={handleChangeTheme}
           onUpdateProfileName={handleUpdateName}
-          onUpdateProfileSubteams={handleUpdateSubteams}
           onSignOut={handleSignOut}
           onResetPasskey={handleResetPasskey}
           onClose={() => setShowProfileModal(false)}
         />
       )}
 
-      {/* OAuth Display Name & Required Sub-Teams Onboarding Modal */}
-      {currentUser &&
-        !currentUser.is_banned &&
-        (confirmOAuthName !== null || userSubteams.length === 0) && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
-            <div className="w-full max-w-md surface-card rounded-2xl p-6 animate-modal-pop space-y-4">
-              <div>
-                <h2 className="text-base font-bold">
-                  {confirmOAuthName !== null
-                    ? 'Complete Your Team #451 Profile'
-                    : 'Select Your Sub-Teams'}
-                </h2>
-                <p className="text-xs text-[var(--text-secondary)] mt-1">
-                  {userSubteams.length === 0
-                    ? 'Pick the sub-teams you belong to on Team #451. You can edit these anytime in Profile Settings.'
-                    : 'Confirm or update your display name (First Name + Last Initial is recommended):'}
-                </p>
-              </div>
-
-              {confirmOAuthName !== null && (
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-                    Display Name
-                  </label>
-                  <input
-                    type="text"
-                    value={confirmOAuthName}
-                    onChange={(e) => setConfirmOAuthName(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm focus:outline-none focus:border-red-500"
-                  />
-                </div>
-              )}
-
-              {userSubteams.length === 0 && (
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                    Your Sub-Teams *
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {subteamOptions.map((st) => {
-                      const active = onboardingSubteams.includes(st);
-                      return (
-                        <button
-                          key={st}
-                          type="button"
-                          onClick={() => {
-                            setOnboardingError('');
-                            setOnboardingSubteams((prev) =>
-                              prev.includes(st)
-                                ? prev.filter((item) => item !== st)
-                                : [...prev, st],
-                            );
-                          }}
-                          className={`btn-alive px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
-                            active
-                              ? 'bg-red-600 text-white border-red-600'
-                              : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-red-500'
-                          }`}
-                        >
-                          {st}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {onboardingError && (
-                <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/25 rounded-lg px-3 py-2">
-                  {onboardingError}
-                </div>
-              )}
-
-              <button
-                type="button"
-                disabled={savingOnboarding}
-                onClick={async () => {
-                  setOnboardingError('');
-                  if (userSubteams.length === 0 && onboardingSubteams.length === 0) {
-                    setOnboardingError('Please select at least one sub-team to continue.');
-                    return;
-                  }
-                  setSavingOnboarding(true);
-                  try {
-                    if (confirmOAuthName !== null && confirmOAuthName.trim()) {
-                      await handleUpdateName(confirmOAuthName.trim());
-                    }
-                    if (userSubteams.length === 0) {
-                      await handleUpdateSubteams(onboardingSubteams);
-                      setOnboardingSubteams([]);
-                    }
-                    localStorage.setItem(`taskcat_name_confirmed_${currentUser.id}`, 'true');
-                    setConfirmOAuthName(null);
-                  } catch (err) {
-                    setOnboardingError(
-                      err instanceof Error ? err.message : 'Failed to save your settings.',
-                    );
-                  } finally {
-                    setSavingOnboarding(false);
-                  }
-                }}
-                className="btn-alive w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold disabled:opacity-50"
-              >
-                {savingOnboarding ? 'Saving...' : 'Confirm & Continue'}
-              </button>
+      {/* OAuth Display Name Confirmation Modal */}
+      {currentUser && !currentUser.is_banned && confirmOAuthName !== null && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md surface-card rounded-2xl p-6 animate-modal-pop space-y-4">
+            <div>
+              <h2 className="text-base font-bold">Complete Your Team #451 Profile</h2>
+              <p className="text-xs text-[var(--text-secondary)] mt-1">
+                Confirm or update your display name (First Name + Last Initial is recommended):
+              </p>
             </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                Display Name
+              </label>
+              <input
+                type="text"
+                value={confirmOAuthName}
+                onChange={(e) => setConfirmOAuthName(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm focus:outline-none focus:border-red-500"
+              />
+            </div>
+
+            {onboardingError && (
+              <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/25 rounded-lg px-3 py-2">
+                {onboardingError}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={savingOnboarding}
+              onClick={async () => {
+                setOnboardingError('');
+                setSavingOnboarding(true);
+                try {
+                  if (confirmOAuthName.trim()) {
+                    await handleUpdateName(confirmOAuthName.trim());
+                  }
+                  localStorage.setItem(`taskcat_name_confirmed_${currentUser.id}`, 'true');
+                  setConfirmOAuthName(null);
+                } catch (err) {
+                  setOnboardingError(
+                    err instanceof Error ? err.message : 'Failed to save your settings.',
+                  );
+                } finally {
+                  setSavingOnboarding(false);
+                }
+              }}
+              className="btn-alive w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold disabled:opacity-50"
+            >
+              {savingOnboarding ? 'Saving...' : 'Confirm & Continue'}
+            </button>
           </div>
-        )}
+        </div>
+      )}
     </div>
   );
 }

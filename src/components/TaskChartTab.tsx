@@ -11,6 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { encodeSeasonMetadata, seasonMemberToParticipant } from '../lib/roster';
 import {
   getTaskMemberAssignees,
   getTaskSubteams,
@@ -27,16 +28,17 @@ import {
 } from '../lib/wbs';
 import type {
   ActivityLog,
-  ColumnKey,
   ComputedTask,
   GanttWeek,
   ParticipantRef,
   Profile,
   Season,
+  SeasonMember,
   TaskGroup,
   TaskStatus,
 } from '../types/taskcat';
 import { AvatarStack } from './AvatarChip';
+import { CustomSelect } from './CustomSelect';
 import { TaskFormModal, type TaskFormPayload } from './TaskFormModal';
 import {
   TaskActivityPopup,
@@ -50,6 +52,8 @@ import {
 
 interface TaskChartTabProps {
   season: Season;
+  seasonRoster: SeasonMember[];
+  groupDefaultManagers: Record<string, ParticipantRef>;
   groups: TaskGroup[];
   weeks: GanttWeek[];
   subteamOptions: string[];
@@ -59,6 +63,7 @@ interface TaskChartTabProps {
   profileMap: Map<string, Profile>;
   currentUser: Profile;
   activityLogs: ActivityLog[];
+  onSeasonUpdated?: (season: Season) => void;
   onRefreshData: () => Promise<void>;
 }
 
@@ -66,15 +71,17 @@ const COLOR_PRESETS = ['#DC2626', '#EA580C', '#D97706', '#16A34A', '#2563EB', '#
 
 export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   season,
+  seasonRoster,
+  groupDefaultManagers,
   groups,
   weeks,
   subteamOptions,
   computedByGroup,
   allComputedTasks,
-  profiles,
   profileMap,
   currentUser,
   activityLogs,
+  onSeasonUpdated,
   onRefreshData,
 }) => {
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
@@ -90,6 +97,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   const [groupModal, setGroupModal] = useState<{ mode: 'create' | 'edit'; group?: TaskGroup } | null>(null);
   const [groupName, setGroupName] = useState('');
   const [groupColor, setGroupColor] = useState('#DC2626');
+  const [groupDefaultManagerId, setGroupDefaultManagerId] = useState('');
   const [savingGroup, setSavingGroup] = useState(false);
 
   // Task Form Modal state
@@ -112,12 +120,6 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   const draggedTask = draggedTaskId
     ? allComputedTasks.find((t) => t.id === draggedTaskId) || null
     : null;
-
-  const visibleCols = new Set<ColumnKey>(
-    season.visible_columns?.length
-      ? season.visible_columns
-      : ['wbs', 'name', 'managers', 'assignees', 'start_date', 'end_date', 'status'],
-  );
 
   const sortedGroups = [...groups].sort((a, b) => a.sort_order - b.sort_order);
 
@@ -153,13 +155,32 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   const openCreateGroup = () => {
     setGroupName('');
     setGroupColor('#DC2626');
+    setGroupDefaultManagerId('');
     setGroupModal({ mode: 'create' });
   };
 
   const openEditGroup = (group: TaskGroup) => {
     setGroupName(group.name);
     setGroupColor(group.color);
+    setGroupDefaultManagerId(groupDefaultManagers[group.id]?.id || '');
     setGroupModal({ mode: 'edit', group });
+  };
+
+  const persistGroupDefaultManagers = async (nextMap: Record<string, ParticipantRef>) => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    const { data } = await supabase
+      .from('seasons')
+      .update({
+        visible_columns: encodeSeasonMetadata(seasonRoster, nextMap),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', season.id)
+      .select('*')
+      .single();
+    if (data) {
+      onSeasonUpdated?.(data as Season);
+    }
   };
 
   const saveGroup = async (e: React.FormEvent) => {
@@ -170,14 +191,21 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
 
     setSavingGroup(true);
     try {
+      let savedGroupId = groupModal.group?.id || '';
+
       if (groupModal.mode === 'create') {
         const nextOrder = sortedGroups.length;
-        await supabase.from('task_groups').insert({
-          season_id: season.id,
-          name: groupName.trim(),
-          color: groupColor,
-          sort_order: nextOrder,
-        });
+        const { data: created } = await supabase
+          .from('task_groups')
+          .insert({
+            season_id: season.id,
+            name: groupName.trim(),
+            color: groupColor,
+            sort_order: nextOrder,
+          })
+          .select('*')
+          .single();
+        if (created?.id) savedGroupId = created.id;
         await logAction('group_created', `Created task group "${groupName.trim()}"`);
       } else if (groupModal.group) {
         await supabase
@@ -186,6 +214,18 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
           .eq('id', groupModal.group.id);
         await logAction('group_updated', `Updated task group "${groupName.trim()}"`);
       }
+
+      if (savedGroupId) {
+        const nextMap = { ...groupDefaultManagers };
+        const chosenMember = seasonRoster.find((m) => m.id === groupDefaultManagerId);
+        if (chosenMember) {
+          nextMap[savedGroupId] = seasonMemberToParticipant(chosenMember);
+        } else {
+          delete nextMap[savedGroupId];
+        }
+        await persistGroupDefaultManagers(nextMap);
+      }
+
       setGroupModal(null);
       await onRefreshData();
     } finally {
@@ -197,6 +237,11 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
     const supabase = getSupabaseClient();
     if (!supabase) return;
     await supabase.from('task_groups').delete().eq('id', group.id);
+    if (groupDefaultManagers[group.id]) {
+      const nextMap = { ...groupDefaultManagers };
+      delete nextMap[group.id];
+      await persistGroupDefaultManagers(nextMap);
+    }
     await logAction('group_deleted', `Deleted task group "${group.name}"`);
     await onRefreshData();
   };
@@ -743,6 +788,14 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                     <span className="text-xs text-[var(--text-muted)] font-mono-tabular">
                       · {groupTasks.length} tasks
                     </span>
+                    {groupDefaultManagers[group.id] && (
+                      <span className="text-xs text-[var(--text-secondary)]">
+                        · Default Mgr:{' '}
+                        <strong className="text-[var(--text-primary)]">
+                          {groupDefaultManagers[group.id].name}
+                        </strong>
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -802,14 +855,12 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                       <thead>
                         <tr className="border-b border-[var(--border-hairline)] text-[11px] font-semibold text-[var(--text-muted)]">
                           <th className="py-2.5 pl-3 pr-1 w-7" aria-label="Reorder" />
-                          {visibleCols.has('wbs') && <th className="py-2.5 px-3 w-20">WBS</th>}
-                          {visibleCols.has('name') && <th className="py-2.5 px-3">Task Name</th>}
-                          {visibleCols.has('managers') && <th className="py-2.5 px-3">Managers</th>}
-                          {visibleCols.has('assignees') && <th className="py-2.5 px-3">Assigned To</th>}
-                          {(visibleCols.has('start_date') || visibleCols.has('end_date')) && (
-                            <th className="py-2.5 px-3">Assigned Days</th>
-                          )}
-                          {visibleCols.has('status') && <th className="py-2.5 px-3">Status</th>}
+                          <th className="py-2.5 px-3 w-20">WBS</th>
+                          <th className="py-2.5 px-3">Task Name</th>
+                          <th className="py-2.5 px-3">Managers</th>
+                          <th className="py-2.5 px-3">Assigned To</th>
+                          <th className="py-2.5 px-3">Assigned Days</th>
+                          <th className="py-2.5 px-3">Status</th>
                           <th className="py-2.5 px-3 text-right">Actions</th>
                         </tr>
                       </thead>
@@ -881,144 +932,132 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                 </span>
                               </td>
 
-                              {visibleCols.has('wbs') && (
-                                <td className="py-2.5 px-3 font-mono-tabular text-[var(--text-muted)]">
-                                  {task.computed_wbs}
-                                </td>
-                              )}
+                              <td className="py-2.5 px-3 font-mono-tabular text-[var(--text-muted)]">
+                                {task.computed_wbs}
+                              </td>
 
-                              {visibleCols.has('name') && (
-                                <td className="py-2.5 px-3">
-                                  <div
-                                    className="flex items-center gap-1.5"
-                                    style={{ paddingLeft: `${task.depth * 18}px` }}
-                                  >
-                                    {task.has_children ? (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          toggleCollapse(task.id);
-                                        }}
-                                        className="p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-muted)]"
-                                        title={isCollapsed ? 'Expand sub-tasks' : 'Collapse sub-tasks'}
-                                      >
-                                        {isCollapsed ? (
-                                          <ChevronRight className="w-3.5 h-3.5" />
-                                        ) : (
-                                          <ChevronDown className="w-3.5 h-3.5" />
-                                        )}
-                                      </button>
-                                    ) : (
-                                      <span className="w-4 inline-block shrink-0" />
-                                    )}
+                              <td className="py-2.5 px-3">
+                                <div
+                                  className="flex items-center gap-1.5"
+                                  style={{ paddingLeft: `${task.depth * 18}px` }}
+                                >
+                                  {task.has_children ? (
                                     <button
                                       type="button"
-                                      onClick={() => setNameTask(task)}
-                                      title="Click to edit task name"
-                                      className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] text-left cursor-pointer transition-colors"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleCollapse(task.id);
+                                      }}
+                                      className="p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+                                      title={isCollapsed ? 'Expand sub-tasks' : 'Collapse sub-tasks'}
                                     >
-                                      {task.name}
+                                      {isCollapsed ? (
+                                        <ChevronRight className="w-3.5 h-3.5" />
+                                      ) : (
+                                        <ChevronDown className="w-3.5 h-3.5" />
+                                      )}
                                     </button>
-                                  </div>
-                                </td>
-                              )}
-
-                              {visibleCols.has('managers') && (
-                                <td className="py-2.5 px-3">
+                                  ) : (
+                                    <span className="w-4 inline-block shrink-0" />
+                                  )}
                                   <button
                                     type="button"
-                                    onClick={() => setManagersTask(task)}
-                                    title="Click to edit managers"
-                                    className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-left cursor-pointer transition-colors"
+                                    onClick={() => setNameTask(task)}
+                                    title="Click to edit task name"
+                                    className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] text-left cursor-pointer transition-colors"
                                   >
-                                    <AvatarStack
-                                      participants={task.managers || []}
-                                      profileMap={profileMap}
-                                    />
+                                    {task.name}
                                   </button>
-                                </td>
-                              )}
+                                </div>
+                              </td>
 
-                              {visibleCols.has('assignees') && (
-                                <td className="py-2.5 px-3">
-                                  <button
-                                    type="button"
-                                    onClick={() => setAssigneesTask(task)}
-                                    title="Click to edit assigned team, sub-teams, or members"
-                                    className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-left cursor-pointer transition-colors"
-                                  >
-                                    {(() => {
-                                      const fullTeam = isTaskAssignedToFullTeam(task);
-                                      const subteams = getTaskSubteams(task);
-                                      const members = getTaskMemberAssignees(task);
-                                      if (!fullTeam && subteams.length === 0 && members.length === 0) {
-                                        return (
-                                          <span className="text-xs text-[var(--text-muted)]">
-                                            Unassigned
-                                          </span>
-                                        );
-                                      }
+                              <td className="py-2.5 px-3">
+                                <button
+                                  type="button"
+                                  onClick={() => setManagersTask(task)}
+                                  title="Click to edit managers"
+                                  className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-left cursor-pointer transition-colors"
+                                >
+                                  <AvatarStack
+                                    participants={task.managers || []}
+                                    profileMap={profileMap}
+                                  />
+                                </button>
+                              </td>
+
+                              <td className="py-2.5 px-3">
+                                <button
+                                  type="button"
+                                  onClick={() => setAssigneesTask(task)}
+                                  title="Click to edit assigned team, sub-teams, or members"
+                                  className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-left cursor-pointer transition-colors"
+                                >
+                                  {(() => {
+                                    const fullTeam = isTaskAssignedToFullTeam(task);
+                                    const subteams = getTaskSubteams(task);
+                                    const members = getTaskMemberAssignees(task);
+                                    if (!fullTeam && subteams.length === 0 && members.length === 0) {
                                       return (
-                                        <div className="flex flex-col gap-1">
-                                          {fullTeam && (
-                                            <span className="text-[11px] font-bold text-[var(--text-primary)]">
-                                              Full Team
-                                            </span>
-                                          )}
-                                          {subteams.length > 0 && (
-                                            <span className="text-[11px] font-semibold text-[var(--text-primary)] dark:text-white">
-                                              {subteams.join(' · ')}
-                                            </span>
-                                          )}
-                                          {members.length > 0 && (
-                                            <AvatarStack
-                                              participants={members}
-                                              profileMap={profileMap}
-                                            />
-                                          )}
-                                        </div>
+                                        <span className="text-xs text-[var(--text-muted)]">
+                                          Unassigned
+                                        </span>
                                       );
-                                    })()}
-                                  </button>
-                                </td>
-                              )}
+                                    }
+                                    return (
+                                      <div className="flex flex-col gap-1">
+                                        {fullTeam && (
+                                          <span className="text-[11px] font-bold text-[var(--text-primary)]">
+                                            Full Team
+                                          </span>
+                                        )}
+                                        {subteams.length > 0 && (
+                                          <span className="text-[11px] font-semibold text-[var(--text-primary)] dark:text-white">
+                                            {subteams.join(' · ')}
+                                          </span>
+                                        )}
+                                        {members.length > 0 && (
+                                          <AvatarStack
+                                            participants={members}
+                                            profileMap={profileMap}
+                                          />
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
+                                </button>
+                              </td>
 
-                              {(visibleCols.has('start_date') || visibleCols.has('end_date')) && (
-                                <td className="py-2.5 px-3 font-mono-tabular whitespace-nowrap">
-                                  <button
-                                    type="button"
-                                    onClick={() => setDaysTask(task)}
-                                    title={`${formatTaskDaysVerbose(getTaskScheduledDates(task))} · Click to edit days`}
-                                    className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer transition-colors"
-                                  >
-                                    {formatTaskDaysSummary(task)}
-                                  </button>
-                                </td>
-                              )}
+                              <td className="py-2.5 px-3 font-mono-tabular whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setDaysTask(task)}
+                                  title={`${formatTaskDaysVerbose(getTaskScheduledDates(task))} · Click to edit days`}
+                                  className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer transition-colors"
+                                >
+                                  {formatTaskDaysSummary(task)}
+                                </button>
+                              </td>
 
-                              {visibleCols.has('status') && (
-                                <td className="py-2.5 px-3 whitespace-nowrap font-mono-tabular">
-                                  <button
-                                    type="button"
-                                    onClick={() => setStatusTask(task)}
-                                    title="Click to edit status"
-                                    className={`btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] font-semibold transition-colors cursor-pointer ${
-                                      task.status === 'done'
-                                        ? 'text-emerald-500'
-                                        : task.status === 'in_progress'
-                                        ? 'text-amber-500'
-                                        : 'text-red-500'
-                                    }`}
-                                  >
-                                    {task.status === 'done'
-                                      ? 'Done (100%)'
+                              <td className="py-2.5 px-3 whitespace-nowrap font-mono-tabular">
+                                <button
+                                  type="button"
+                                  onClick={() => setStatusTask(task)}
+                                  title="Click to edit status"
+                                  className={`btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] font-semibold transition-colors cursor-pointer ${
+                                    task.status === 'done'
+                                      ? 'text-emerald-500'
                                       : task.status === 'in_progress'
-                                      ? `In Progress (${task.progress_percent}%)`
-                                      : 'Not Started'}
-                                  </button>
-                                </td>
-                              )}
+                                      ? 'text-amber-500'
+                                      : 'text-red-500'
+                                  }`}
+                                >
+                                  {task.status === 'done'
+                                    ? 'Done (100%)'
+                                    : task.status === 'in_progress'
+                                    ? `In Progress (${task.progress_percent}%)`
+                                    : 'Not Started'}
+                                </button>
+                              </td>
 
                               <td className="py-2.5 px-3">
                                 <div className="flex items-center justify-end gap-1">
@@ -1160,6 +1199,38 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                  Default Task Manager
+                </label>
+                <CustomSelect
+                  value={groupDefaultManagerId}
+                  onChange={setGroupDefaultManagerId}
+                  ariaLabel="Default Task Manager"
+                  tone="elevated"
+                  size="sm"
+                  className="w-full"
+                  options={[
+                    { value: '', label: 'No default manager' },
+                    ...seasonRoster.map((m) => ({
+                      value: m.id,
+                      label: m.name,
+                      description:
+                        m.lead_for && m.lead_for.length > 0
+                          ? `Lead: ${m.lead_for.join(', ')}`
+                          : m.subteams.length > 0
+                          ? m.subteams.join(' · ')
+                          : undefined,
+                    })),
+                  ]}
+                />
+                <p className="text-[11px] text-[var(--text-muted)] mt-1">
+                  {seasonRoster.length === 0
+                    ? 'Add students to the season Team Members list to pick a default manager.'
+                    : 'New tasks created in this group will automatically default to this manager.'}
+                </p>
+              </div>
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -1189,10 +1260,11 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
           defaultGroupId={taskModal.groupId}
           defaultParentTaskId={taskModal.parentId || null}
           groups={sortedGroups}
+          groupDefaultManagers={groupDefaultManagers}
           weeks={weeks}
           subteamOptions={subteamOptions}
+          seasonRoster={seasonRoster}
           currentUser={currentUser}
-          profiles={profiles}
           onSave={handleSaveTask}
           onClose={() => setTaskModal(null)}
         />
@@ -1209,8 +1281,9 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
       {managersTask && (
         <TaskManagersPopup
           task={managersTask}
+          subteamOptions={subteamOptions}
           currentUser={currentUser}
-          profiles={profiles}
+          seasonRoster={seasonRoster}
           onSaveManagers={handleSaveManagers}
           onClose={() => setManagersTask(null)}
         />
@@ -1220,7 +1293,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
           task={assigneesTask}
           subteamOptions={subteamOptions}
           currentUser={currentUser}
-          profiles={profiles}
+          seasonRoster={seasonRoster}
           onSaveAssignees={handleSaveAssignees}
           onClose={() => setAssigneesTask(null)}
         />
