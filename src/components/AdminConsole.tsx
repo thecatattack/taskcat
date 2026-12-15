@@ -2,68 +2,64 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  Ban,
   Check,
-  CheckCircle2,
   Copy,
+  Crown,
+  FolderKanban,
+  Globe,
   History,
   KeyRound,
   Layers,
+  Lock,
   Plus,
   RotateCcw,
   Save,
   Search,
+  Shield,
   ShieldAlert,
   Trash2,
-  UserX,
   Users,
 } from 'lucide-react';
+import { parseSeasonPermissions } from '../lib/roster';
 import {
   DEFAULT_SUBTEAMS,
   SUBTEAM_MIGRATION_SQL,
   isFullTeamName,
-  isFullTeamRef,
-  isSubteamParticipant,
   normalizeSubteamList,
 } from '../lib/subteams';
 import { getSupabaseClient } from '../lib/supabase';
 import { formatTimestamp } from '../lib/wbs';
-import type { ActivityLog, ParticipantRef, Profile, Task } from '../types/taskcat';
+import type { ActivityLog, Profile, Season, SeasonPermissions } from '../types/taskcat';
 import { AvatarCircle } from './AvatarChip';
-
-interface WriteInSummary {
-  id: string;
-  name: string;
-  taskCount: number;
-  seasons: string[];
-}
+import { SeasonPermissionsEditor } from './SeasonPermissionsModal';
 
 interface AdminConsoleProps {
   currentUser: Profile;
   subteamOptions: string[];
   onRefreshProfiles: () => Promise<void>;
   onRefreshSubteams: () => Promise<void>;
+  onRefreshSeasons?: () => Promise<void>;
 }
 
 export const AdminConsole: React.FC<AdminConsoleProps> = ({
   currentUser,
   subteamOptions,
-  onRefreshProfiles,
   onRefreshSubteams,
+  onRefreshSeasons,
 }) => {
   const [adminPasskey, setAdminPasskey] = useState('');
   const [unlockedKey, setUnlockedKey] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<Profile[]>([]);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
-  const [adminTasks, setAdminTasks] = useState<
-    Array<Pick<Task, 'id' | 'season_id' | 'name' | 'managers' | 'assignees'>>
-  >([]);
-  const [seasonNameMap, setSeasonNameMap] = useState<Map<string, string>>(() => new Map());
+  const [adminSeasons, setAdminSeasons] = useState<Season[]>([]);
+  const [selectedSeasonId, setSelectedSeasonId] = useState<string>('');
+  const [seasonSearch, setSeasonSearch] = useState('');
+  const [permStatusMsg, setPermStatusMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [activeView, setActiveView] = useState<'accounts' | 'writeins' | 'subteams' | 'logs'>(
-    'accounts',
-  );
+  const [activeView, setActiveView] = useState<
+    'accounts' | 'permissions' | 'subteams' | 'logs'
+  >('accounts');
 
   // Sub-team editor state
   const [draftSubteams, setDraftSubteams] = useState<string[]>(subteamOptions);
@@ -73,12 +69,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [needsSubteamMigration, setNeedsSubteamMigration] = useState(false);
   const [copiedMigrationSql, setCopiedMigrationSql] = useState(false);
 
-  // Write-in names management state
-  const [writeInSearch, setWriteInSearch] = useState('');
-  const [deletingWriteIn, setDeletingWriteIn] = useState<WriteInSummary | null>(null);
-  const [removingWriteIn, setRemovingWriteIn] = useState(false);
-  const [writeInStatusMsg, setWriteInStatusMsg] = useState('');
-
   useEffect(() => {
     setDraftSubteams(subteamOptions);
   }, [subteamOptions]);
@@ -87,11 +77,10 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    const [accRes, logRes, taskRes, seasonRes] = await Promise.all([
+    const [accRes, logRes, seasonRes] = await Promise.all([
       supabase.rpc('admin_list_accounts', { admin_passkey: key }),
       supabase.rpc('admin_get_all_activity_logs', { admin_passkey: key, limit_count: 250 }),
-      supabase.from('tasks').select('id, season_id, name, managers, assignees'),
-      supabase.from('seasons').select('id, name'),
+      supabase.from('seasons').select('*').order('created_at', { ascending: false }),
     ]);
 
     if (accRes.error) throw new Error(accRes.error.message);
@@ -99,64 +88,44 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
     setAccounts((accRes.data || []) as Profile[]);
     setLogs((logRes.data || []) as ActivityLog[]);
-    if (taskRes.data) {
-      setAdminTasks(
-        taskRes.data as Array<Pick<Task, 'id' | 'season_id' | 'name' | 'managers' | 'assignees'>>,
-      );
-    }
     if (seasonRes.data) {
-      const sMap = new Map<string, string>();
-      for (const s of seasonRes.data as Array<{ id: string; name: string }>) {
-        sMap.set(s.id, s.name);
-      }
-      setSeasonNameMap(sMap);
+      const loadedSeasons = seasonRes.data as Season[];
+      setAdminSeasons(loadedSeasons);
+      setSelectedSeasonId((prev) =>
+        prev && loadedSeasons.some((s) => s.id === prev)
+          ? prev
+          : loadedSeasons[0]?.id || '',
+      );
     }
   };
 
-  const writeInEntries: WriteInSummary[] = useMemo(() => {
-    const byId = new Map<
-      string,
-      { id: string; name: string; taskIds: Set<string>; seasons: Set<string> }
-    >();
+  const accountMap = useMemo(
+    () => new Map(accounts.map((a) => [a.id, a])),
+    [accounts],
+  );
 
-    for (const t of adminTasks) {
-      const sName = seasonNameMap.get(t.season_id) || 'Season';
-      for (const part of [...(t.managers || []), ...(t.assignees || [])]) {
-        if (!part.is_manual || isSubteamParticipant(part) || isFullTeamRef(part)) continue;
-        const existing = byId.get(part.id);
-        if (existing) {
-          existing.taskIds.add(t.id);
-          existing.seasons.add(sName);
-        } else {
-          byId.set(part.id, {
-            id: part.id,
-            name: part.name,
-            taskIds: new Set([t.id]),
-            seasons: new Set([sName]),
-          });
-        }
-      }
-    }
+  const filteredSeasons = useMemo(() => {
+    const q = seasonSearch.trim().toLowerCase();
+    if (!q) return adminSeasons;
+    return adminSeasons.filter((s) => {
+      const perms = parseSeasonPermissions(s);
+      const ownerName = perms.owner_id
+        ? accountMap.get(perms.owner_id)?.display_name || ''
+        : '';
+      return (
+        s.name.toLowerCase().includes(q) ||
+        ownerName.toLowerCase().includes(q)
+      );
+    });
+  }, [adminSeasons, seasonSearch, accountMap]);
 
-    return Array.from(byId.values())
-      .map((entry) => ({
-        id: entry.id,
-        name: entry.name,
-        taskCount: entry.taskIds.size,
-        seasons: Array.from(entry.seasons).sort((a, b) => a.localeCompare(b)),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [adminTasks, seasonNameMap]);
-
-  const filteredWriteIns = useMemo(() => {
-    const q = writeInSearch.trim().toLowerCase();
-    if (!q) return writeInEntries;
-    return writeInEntries.filter(
-      (w) =>
-        w.name.toLowerCase().includes(q) ||
-        w.seasons.some((s) => s.toLowerCase().includes(q)),
-    );
-  }, [writeInEntries, writeInSearch]);
+  const selectedSeason = useMemo(
+    () =>
+      adminSeasons.find((s) => s.id === selectedSeasonId) ||
+      filteredSeasons[0] ||
+      null,
+    [adminSeasons, selectedSeasonId, filteredSeasons],
+  );
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -186,27 +155,38 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     }
   };
 
-  const handleToggleBan = async (target: Profile) => {
-    if (!unlockedKey) return;
+  const handleAdminSeasonPermissionsSaved = async (
+    updated: Season,
+    nextPerms: SeasonPermissions,
+  ) => {
     const supabase = getSupabaseClient();
-    if (!supabase) return;
-
-    setError('');
-    try {
-      const { error: banErr } = await supabase.rpc('admin_set_user_ban', {
-        admin_passkey: unlockedKey,
-        target_user_id: target.id,
-        banned: !target.is_banned,
+    if (supabase) {
+      await supabase.from('activity_logs').insert({
+        season_id: updated.id,
+        user_id: currentUser.id,
+        actor_name: currentUser.display_name,
+        action_type: 'admin_season_permissions_updated',
+        summary: `Admin updated edit permissions for "${updated.name}" (${
+          nextPerms.general_access === 'everyone_edit'
+            ? 'Team-wide edit'
+            : `${nextPerms.editor_ids.length} ${
+                nextPerms.editor_ids.length === 1 ? 'editor' : 'editors'
+              }, everyone else view-only`
+        })`,
+        details: {
+          owner_id: nextPerms.owner_id,
+          general_access: nextPerms.general_access,
+          editor_count: nextPerms.editor_ids.length,
+        },
       });
-      if (banErr) {
-        setError(banErr.message);
-        return;
-      }
-      await loadAdminData(unlockedKey);
-      await onRefreshProfiles();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update ban status.');
     }
+
+    setAdminSeasons((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    setPermStatusMsg(`Updated edit permissions for "${updated.name}".`);
+    if (unlockedKey) {
+      await loadAdminData(unlockedKey);
+    }
+    await onRefreshSeasons?.();
   };
 
   const handleAddDraftSubteam = (e: React.FormEvent) => {
@@ -288,80 +268,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     }
   };
 
-  const handleConfirmDeleteWriteIn = async () => {
-    if (!unlockedKey || !deletingWriteIn) return;
-    const supabase = getSupabaseClient();
-    if (!supabase) return;
-
-    setError('');
-    setWriteInStatusMsg('');
-    setRemovingWriteIn(true);
-    try {
-      const { error: rpcErr } = await supabase.rpc('admin_delete_write_in_name', {
-        admin_passkey: unlockedKey,
-        target_id: deletingWriteIn.id,
-        target_name: deletingWriteIn.name,
-      });
-
-      if (rpcErr) {
-        const msg = rpcErr.message || '';
-        const isMissingFn =
-          msg.toLowerCase().includes('admin_delete_write_in_name') ||
-          msg.toLowerCase().includes('schema cache');
-
-        if (!isMissingFn) {
-          setError(msg || 'Could not remove write-in name.');
-          return;
-        }
-
-        // Safe fallback if admin_delete_write_in_name RPC hasn't been run in SQL Editor yet
-        const keepFilter = (p: ParticipantRef) =>
-          !(p.id === deletingWriteIn.id && p.is_manual && !isSubteamParticipant(p));
-
-        const tasksToUpdate = adminTasks.filter(
-          (t) =>
-            (t.managers || []).some((p) => !keepFilter(p)) ||
-            (t.assignees || []).some((p) => !keepFilter(p)),
-        );
-
-        await Promise.all(
-          tasksToUpdate.map((t) =>
-            supabase
-              .from('tasks')
-              .update({
-                managers: (t.managers || []).filter(keepFilter),
-                assignees: (t.assignees || []).filter(keepFilter),
-                updated_at: new Date().toISOString(),
-              })
-              .eq('id', t.id),
-          ),
-        );
-
-        await supabase.from('activity_logs').insert({
-          user_id: currentUser.id,
-          actor_name: currentUser.display_name,
-          action_type: 'admin_delete_write_in',
-          summary: `Deleted write-in name "${deletingWriteIn.name}" from ${tasksToUpdate.length} tasks`,
-          details: {
-            target_id: deletingWriteIn.id,
-            target_name: deletingWriteIn.name,
-            tasks_updated: tasksToUpdate.length,
-          },
-        });
-      }
-
-      const deletedName = deletingWriteIn.name;
-      setDeletingWriteIn(null);
-      await loadAdminData(unlockedKey);
-      await onRefreshProfiles();
-      setWriteInStatusMsg(`Removed write-in name "${deletedName}" from all tasks.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not delete write-in name.');
-    } finally {
-      setRemovingWriteIn(false);
-    }
-  };
-
   const handleCopyMigrationSql = async () => {
     try {
       await navigator.clipboard.writeText(SUBTEAM_MIGRATION_SQL);
@@ -430,7 +336,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Admin Console</h1>
           <p className="text-xs text-[var(--text-muted)]">
-            Manage Team #451 accounts, customize sub-teams, and inspect global activity logs.
+            View Team #451 accounts, control edit permissions across all seasons, customize sub-teams, and inspect activity logs.
           </p>
         </div>
 
@@ -449,15 +355,18 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setActiveView('writeins')}
+            onClick={() => {
+              setPermStatusMsg('');
+              setActiveView('permissions');
+            }}
             className={`btn-alive px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
-              activeView === 'writeins'
+              activeView === 'permissions'
                 ? 'bg-red-600 text-white'
                 : 'text-[var(--text-secondary)]'
             }`}
           >
-            <UserX className="w-3.5 h-3.5" />
-            Write-In Names ({writeInEntries.length})
+            <Shield className="w-3.5 h-3.5" />
+            Season Permissions ({adminSeasons.length})
           </button>
           <button
             type="button"
@@ -527,14 +436,12 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         <div className="space-y-3">
           <div className="surface-card rounded-2xl overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[680px]">
+              <table className="w-full text-left border-collapse min-w-[560px]">
                 <thead>
                   <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 text-[11px] font-semibold text-[var(--text-muted)]">
                     <th className="py-3 px-4">Member</th>
                     <th className="py-3 px-4">Email</th>
                     <th className="py-3 px-4">Joined</th>
-                    <th className="py-3 px-4">Account Status</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-hairline)] text-xs">
@@ -564,40 +471,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                         <td className="py-3 px-4 font-mono-tabular text-[var(--text-muted)]">
                           {formatTimestamp(acc.created_at)}
                         </td>
-                        <td className="py-3 px-4 font-semibold">
-                          {acc.is_banned ? (
-                            <span className="text-red-500">Banned</span>
-                          ) : (
-                            <span className="text-emerald-500">Active</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-right">
-                          <div className="inline-flex items-center justify-end gap-2">
-                            {!isSelf && (
-                              <button
-                                type="button"
-                                onClick={() => handleToggleBan(acc)}
-                                className={`btn-alive px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap ${
-                                  acc.is_banned
-                                    ? 'bg-emerald-600/15 text-emerald-500 border border-emerald-600/30 hover:bg-emerald-600 hover:text-white'
-                                    : 'bg-red-600/15 text-red-500 border border-red-600/30 hover:bg-red-600 hover:text-white'
-                                }`}
-                              >
-                                {acc.is_banned ? (
-                                  <>
-                                    <CheckCircle2 className="w-3.5 h-3.5" />
-                                    Unban
-                                  </>
-                                ) : (
-                                  <>
-                                    <Ban className="w-3.5 h-3.5" />
-                                    Ban
-                                  </>
-                                )}
-                              </button>
-                            )}
-                          </div>
-                        </td>
                       </tr>
                     );
                   })}
@@ -605,6 +478,135 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               </table>
             </div>
           </div>
+        </div>
+      ) : activeView === 'permissions' ? (
+        <div className="space-y-4">
+          {permStatusMsg && (
+            <div className="text-xs text-emerald-500 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-4 py-2.5">
+              {permStatusMsg}
+            </div>
+          )}
+
+          {adminSeasons.length === 0 ? (
+            <div className="surface-card rounded-2xl p-12 text-center space-y-2">
+              <FolderKanban className="w-8 h-8 text-[var(--text-muted)] mx-auto opacity-70" />
+              <p className="text-sm font-semibold">No seasons created yet</p>
+              <p className="text-xs text-[var(--text-muted)]">
+                Once a season is created, you can manage its owner, editors, and view-only access here.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left: All Seasons Selector */}
+              <div className="lg:col-span-4 surface-card rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold">All Seasons</h2>
+                  <span className="text-[11px] font-mono-tabular text-[var(--text-muted)]">
+                    {adminSeasons.length} total
+                  </span>
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={seasonSearch}
+                    onChange={(e) => setSeasonSearch(e.target.value)}
+                    placeholder="Filter seasons..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs focus:outline-none focus:border-red-500"
+                  />
+                </div>
+
+                <div className="max-h-[460px] overflow-y-auto space-y-1.5 pr-1">
+                  {filteredSeasons.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+                      No seasons match "{seasonSearch}".
+                    </div>
+                  ) : (
+                    filteredSeasons.map((s) => {
+                      const perms = parseSeasonPermissions(s);
+                      const owner = perms.owner_id ? accountMap.get(perms.owner_id) : null;
+                      const active = selectedSeason?.id === s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedSeasonId(s.id);
+                            setPermStatusMsg('');
+                          }}
+                          className={`w-full text-left p-3 rounded-xl border transition-colors ${
+                            active
+                              ? 'bg-red-600/10 border-red-500'
+                              : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] hover:border-red-500/60'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold truncate">{s.name}</span>
+                            {perms.general_access === 'everyone_edit' ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 text-[10px] font-semibold shrink-0">
+                                <Globe className="w-2.5 h-2.5" />
+                                Team Edit
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-muted)] text-[10px] font-semibold shrink-0">
+                                <Lock className="w-2.5 h-2.5" />
+                                View Only
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                            <span className="inline-flex items-center gap-1 truncate">
+                              <Crown className="w-3 h-3 text-amber-500 shrink-0" />
+                              {owner ? owner.display_name : 'Unassigned'}
+                            </span>
+                            <span className="font-mono-tabular shrink-0">
+                              {perms.general_access === 'everyone_edit'
+                                ? 'All edit'
+                                : `${perms.editor_ids.length} ${
+                                    perms.editor_ids.length === 1 ? 'editor' : 'editors'
+                                  }`}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Right: Selected Season Permissions Editor */}
+              <div className="lg:col-span-8 surface-card rounded-2xl p-5 space-y-4">
+                {selectedSeason ? (
+                  <>
+                    <div className="pb-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <h2 className="text-base font-bold truncate">
+                          Edit Permissions · {selectedSeason.name}
+                        </h2>
+                        <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                          Transfer season ownership, grant or revoke per-account editor access, or change team-wide access.
+                        </p>
+                      </div>
+                    </div>
+
+                    <SeasonPermissionsEditor
+                      key={selectedSeason.id}
+                      season={selectedSeason}
+                      accounts={accounts}
+                      allowOwnerTransfer={true}
+                      onSaved={handleAdminSeasonPermissionsSaved}
+                      saveLabel="Save Season Permissions"
+                    />
+                  </>
+                ) : (
+                  <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                    Select a season on the left to manage its edit permissions.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       ) : activeView === 'subteams' ? (
         <div className="surface-card rounded-2xl p-6 space-y-5">
@@ -716,93 +718,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             )}
           </div>
         </div>
-      ) : activeView === 'writeins' ? (
-        <div className="space-y-4">
-          <div className="surface-card rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold">Write-In Names</h2>
-              <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                Names manually typed onto tasks without a registered account. Deleting one removes
-                it from all assigned tasks and managers.
-              </p>
-            </div>
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={writeInSearch}
-                onChange={(e) => setWriteInSearch(e.target.value)}
-                placeholder="Search write-in names..."
-                className="pl-8 pr-3 py-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs focus:outline-none focus:border-red-500 w-56"
-              />
-            </div>
-          </div>
-
-          {writeInStatusMsg && (
-            <div className="text-xs text-emerald-500 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-4 py-2.5">
-              {writeInStatusMsg}
-            </div>
-          )}
-
-          <div className="surface-card rounded-2xl overflow-hidden">
-            {filteredWriteIns.length === 0 ? (
-              <div className="py-12 text-center text-xs text-[var(--text-muted)]">
-                {writeInEntries.length === 0
-                  ? 'No write-in names are currently assigned to any tasks.'
-                  : 'No write-in names match your search.'}
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[640px]">
-                  <thead>
-                    <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 text-[11px] font-semibold text-[var(--text-muted)]">
-                      <th className="py-3 px-4">Write-In Name</th>
-                      <th className="py-3 px-4">Tasks</th>
-                      <th className="py-3 px-4">Seasons</th>
-                      <th className="py-3 px-4 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border-hairline)] text-xs">
-                    {filteredWriteIns.map((entry) => (
-                      <tr key={entry.id} className="hover:bg-[var(--bg-elevated)]/40">
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-2.5">
-                            <AvatarCircle
-                              participant={{
-                                id: entry.id,
-                                name: entry.name,
-                                avatar_url: null,
-                                is_manual: true,
-                              }}
-                              size="sm"
-                            />
-                            <span className="font-semibold">{entry.name}</span>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 font-mono-tabular text-[var(--text-secondary)]">
-                          {entry.taskCount} {entry.taskCount === 1 ? 'task' : 'tasks'}
-                        </td>
-                        <td className="py-3 px-4 text-[var(--text-secondary)]">
-                          {entry.seasons.join(', ')}
-                        </td>
-                        <td className="py-3 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => setDeletingWriteIn(entry)}
-                            className="btn-alive px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 bg-red-600/15 text-red-500 border border-red-600/30 hover:bg-red-600 hover:text-white"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Delete
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </div>
       ) : (
         <div className="surface-card rounded-2xl p-5 divide-y divide-[var(--border-hairline)]">
           {logs.length === 0 ? (
@@ -826,45 +741,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               </div>
             ))
           )}
-        </div>
-      )}
-
-      {deletingWriteIn && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
-          onClick={() => !removingWriteIn && setDeletingWriteIn(null)}
-        >
-          <div
-            className="w-full max-w-sm surface-card rounded-2xl p-6 animate-modal-pop space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 className="text-base font-bold text-red-500">Delete Write-In Name?</h3>
-            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              This will remove <strong>{deletingWriteIn.name}</strong> from{' '}
-              <span className="font-mono-tabular">{deletingWriteIn.taskCount}</span>{' '}
-              {deletingWriteIn.taskCount === 1 ? 'task' : 'tasks'} across{' '}
-              {deletingWriteIn.seasons.join(', ')}. This cannot be undone.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={removingWriteIn}
-                onClick={() => setDeletingWriteIn(null)}
-                className="btn-alive px-4 py-2 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={removingWriteIn}
-                onClick={handleConfirmDeleteWriteIn}
-                className="btn-alive px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                {removingWriteIn ? 'Deleting...' : 'Delete Name'}
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </div>

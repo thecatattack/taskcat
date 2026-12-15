@@ -408,6 +408,7 @@ export default function App() {
             subteamOptions={subteamOptions}
             onRefreshProfiles={() => loadDirectoryAndSeasons(currentUser.id)}
             onRefreshSubteams={loadSubteams}
+            onRefreshSeasons={() => loadDirectoryAndSeasons(currentUser.id)}
           />
         ) : route.view === 'season' && currentUser ? (
           <SeasonWorkspace

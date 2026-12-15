@@ -1,8 +1,16 @@
 import { normalizeSubteamList } from './subteams';
-import type { ParticipantRef, Season, SeasonMember } from '../types/taskcat';
+import type {
+  ParticipantRef,
+  Season,
+  SeasonAccessMode,
+  SeasonMember,
+  SeasonPermissions,
+  SeasonRole,
+} from '../types/taskcat';
 
 export const ROSTER_ENTRY_PREFIX = '__roster_v1__:';
 export const GROUP_DEFAULT_MGR_PREFIX = '__group_mgr_v1__:';
+export const SEASON_PERMS_PREFIX = '__perms_v1__:';
 
 const FIRST_LAST_INITIAL_REGEX = /^[A-Z][a-zA-Z'-]*\s[A-Z]\.$/;
 
@@ -206,6 +214,87 @@ export function parseGroupDefaultManagers(
   return out;
 }
 
+export function parseSeasonPermissions(
+  season: Pick<Season, 'visible_columns' | 'created_by'> | null | undefined,
+): SeasonPermissions {
+  const fallbackOwner = season?.created_by ?? null;
+  const rawList = season?.visible_columns;
+  if (!Array.isArray(rawList)) {
+    return {
+      owner_id: fallbackOwner,
+      editor_ids: [],
+      general_access: 'view_only',
+    };
+  }
+
+  for (const entry of rawList) {
+    if (typeof entry !== 'string' || !entry.startsWith(SEASON_PERMS_PREFIX)) continue;
+    try {
+      const json = JSON.parse(entry.slice(SEASON_PERMS_PREFIX.length)) as {
+        owner_id?: unknown;
+        editor_ids?: unknown;
+        general_access?: unknown;
+      };
+      const ownerId =
+        typeof json.owner_id === 'string' && json.owner_id.trim()
+          ? json.owner_id.trim()
+          : fallbackOwner;
+      const editorIds = Array.isArray(json.editor_ids)
+        ? Array.from(
+            new Set(
+              json.editor_ids.filter(
+                (id): id is string =>
+                  typeof id === 'string' && id.trim().length > 0 && id.trim() !== ownerId,
+              ),
+            ),
+          )
+        : [];
+      const generalAccess: SeasonAccessMode =
+        json.general_access === 'everyone_edit' ? 'everyone_edit' : 'view_only';
+      return {
+        owner_id: ownerId,
+        editor_ids: editorIds,
+        general_access: generalAccess,
+      };
+    } catch {
+      // Ignore malformed permission entries
+    }
+  }
+
+  return {
+    owner_id: fallbackOwner,
+    editor_ids: [],
+    general_access: 'view_only',
+  };
+}
+
+export function getUserSeasonRole(
+  season: Pick<Season, 'visible_columns' | 'created_by'> | null | undefined,
+  userId: string | null | undefined,
+): SeasonRole {
+  if (!season || !userId) return 'viewer';
+  const perms = parseSeasonPermissions(season);
+  if (perms.owner_id && perms.owner_id === userId) return 'owner';
+  if (perms.general_access === 'everyone_edit') return 'editor';
+  if (perms.editor_ids.includes(userId)) return 'editor';
+  return 'viewer';
+}
+
+export function canEditSeason(
+  season: Pick<Season, 'visible_columns' | 'created_by'> | null | undefined,
+  userId: string | null | undefined,
+): boolean {
+  const role = getUserSeasonRole(season, userId);
+  return role === 'owner' || role === 'editor';
+}
+
+export function canManageSeasonPermissions(
+  season: Pick<Season, 'visible_columns' | 'created_by'> | null | undefined,
+  userId: string | null | undefined,
+): boolean {
+  return getUserSeasonRole(season, userId) === 'owner';
+}
+
 export function encodeSeasonRoster(members: SeasonMember[]): string[] {
   const clean = normalizeSeasonMembers(members);
   return clean.map(
@@ -223,6 +312,7 @@ export function encodeSeasonRoster(members: SeasonMember[]): string[] {
 export function encodeSeasonMetadata(
   members: SeasonMember[],
   groupDefaultManagers: Record<string, ParticipantRef> = {},
+  permissions?: SeasonPermissions,
 ): string[] {
   const rosterEntries = encodeSeasonRoster(members);
   const groupEntries = Object.entries(groupDefaultManagers)
@@ -242,7 +332,28 @@ export function encodeSeasonMetadata(
         }),
     );
 
-  return [...rosterEntries, ...groupEntries];
+  const permEntries: string[] = [];
+  if (permissions) {
+    const cleanOwner = permissions.owner_id || null;
+    const cleanEditors = Array.from(
+      new Set(
+        (permissions.editor_ids || []).filter(
+          (id) => typeof id === 'string' && id.trim().length > 0 && id !== cleanOwner,
+        ),
+      ),
+    );
+    permEntries.push(
+      SEASON_PERMS_PREFIX +
+        JSON.stringify({
+          owner_id: cleanOwner,
+          editor_ids: cleanEditors,
+          general_access:
+            permissions.general_access === 'everyone_edit' ? 'everyone_edit' : 'view_only',
+        }),
+    );
+  }
+
+  return [...rosterEntries, ...groupEntries, ...permEntries];
 }
 
 export function seasonMemberToParticipant(member: SeasonMember): ParticipantRef {

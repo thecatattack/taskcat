@@ -56,6 +56,7 @@ interface GanttChartTabProps {
   profiles: Profile[];
   profileMap: Map<string, Profile>;
   currentUser: Profile;
+  canEdit?: boolean;
   focusedTaskId?: string | null;
   onClearFocusedTask?: () => void;
   onRefreshData: () => Promise<void>;
@@ -80,6 +81,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
   subteamOptions,
   profileMap,
   currentUser,
+  canEdit = true,
   focusedTaskId,
   onClearFocusedTask,
   onRefreshData,
@@ -324,6 +326,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
 
   const saveWeeks = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEdit) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
     setSavingWeeks(true);
@@ -355,7 +358,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
   };
 
   const handleSaveEditedTask = async (payload: TaskFormPayload) => {
-    if (!editingTask) return;
+    if (!canEdit || !editingTask) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
@@ -422,7 +425,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
   };
 
   const handleSaveNotes = async (notes: string) => {
-    if (!notesTask) return;
+    if (!canEdit || !notesTask) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
@@ -445,7 +448,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
   };
 
   const handleSaveQuickStatus = async (status: TaskStatus, progressPercent: number) => {
-    if (!statusTask) return;
+    if (!canEdit || !statusTask) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
@@ -487,7 +490,9 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
         <div>
           <h2 className="text-lg font-bold">Season Gantt Timeline</h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Click any bar to inspect task details or customize week dates.
+            {canEdit
+              ? 'Click any bar to inspect task details or customize week dates.'
+              : 'Click any bar or task name to inspect task details.'}
           </p>
         </div>
 
@@ -505,14 +510,16 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
             {showTodayLine ? 'Hide Today' : 'Show Today'}
           </button>
 
-          <button
-            type="button"
-            onClick={openManageWeeks}
-            className="btn-alive px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <CalendarCog className="w-3.5 h-3.5" />
-            Edit Build & Comp Weeks
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={openManageWeeks}
+              className="btn-alive px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <CalendarCog className="w-3.5 h-3.5" />
+              Edit Build & Comp Weeks
+            </button>
+          )}
         </div>
       </div>
 
@@ -522,13 +529,15 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
           <p className="text-sm text-[var(--text-secondary)] mb-4">
             No weeks configured for this season yet.
           </p>
-          <button
-            type="button"
-            onClick={openManageWeeks}
-            className="btn-alive px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold"
-          >
-            Add Weeks
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={openManageWeeks}
+              className="btn-alive px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold"
+            >
+              Add Weeks
+            </button>
+          )}
         </div>
       ) : (
         <div className="surface-card rounded-2xl overflow-hidden">
@@ -797,17 +806,19 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                 <h3 className="text-lg font-bold mt-0.5">{activeSelectedTask.name}</h3>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingTask(activeSelectedTask);
-                    setSelectedTask(null);
-                  }}
-                  className="btn-alive px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  Edit Task
-                </button>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingTask(activeSelectedTask);
+                      setSelectedTask(null);
+                    }}
+                    className="btn-alive px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    Edit Task
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setSelectedTask(null)}
@@ -823,27 +834,48 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex flex-col justify-between gap-1.5">
                   <div className="text-[var(--text-muted)]">Status</div>
-                  <button
-                    type="button"
-                    onClick={() => setStatusTask(activeSelectedTask)}
-                    title="Click to quick-edit task status"
-                    className={`btn-alive w-fit px-2.5 py-1 rounded-lg border text-[11px] font-mono-tabular font-semibold inline-flex items-center gap-1 transition-colors ${
-                      activeSelectedTask.status === 'done'
-                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500 hover:border-emerald-500'
-                        : activeSelectedTask.status === 'in_progress'
-                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-500 hover:border-amber-500'
-                        : 'bg-red-500/10 border-red-500/30 text-red-500 hover:border-red-500'
-                    }`}
-                  >
-                    <CheckCircle2 className="w-3 h-3 shrink-0" />
-                    <span>
-                      {activeSelectedTask.status === 'done'
-                        ? 'Done (100%)'
-                        : activeSelectedTask.status === 'in_progress'
-                        ? `In Progress (${activeSelectedTask.progress_percent}%)`
-                        : 'Not Started'}
-                    </span>
-                  </button>
+                  {canEdit ? (
+                    <button
+                      type="button"
+                      onClick={() => setStatusTask(activeSelectedTask)}
+                      title="Click to quick-edit task status"
+                      className={`btn-alive w-fit px-2.5 py-1 rounded-lg border text-[11px] font-mono-tabular font-semibold inline-flex items-center gap-1 transition-colors ${
+                        activeSelectedTask.status === 'done'
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500 hover:border-emerald-500'
+                          : activeSelectedTask.status === 'in_progress'
+                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-500 hover:border-amber-500'
+                          : 'bg-red-500/10 border-red-500/30 text-red-500 hover:border-red-500'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      <span>
+                        {activeSelectedTask.status === 'done'
+                          ? 'Done (100%)'
+                          : activeSelectedTask.status === 'in_progress'
+                          ? `In Progress (${activeSelectedTask.progress_percent}%)`
+                          : 'Not Started'}
+                      </span>
+                    </button>
+                  ) : (
+                    <div
+                      className={`w-fit px-2.5 py-1 rounded-lg border text-[11px] font-mono-tabular font-semibold inline-flex items-center gap-1 ${
+                        activeSelectedTask.status === 'done'
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                          : activeSelectedTask.status === 'in_progress'
+                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-500'
+                          : 'bg-red-500/10 border-red-500/30 text-red-500'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      <span>
+                        {activeSelectedTask.status === 'done'
+                          ? 'Done (100%)'
+                          : activeSelectedTask.status === 'in_progress'
+                          ? `In Progress (${activeSelectedTask.progress_percent}%)`
+                          : 'Not Started'}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <div className="sm:col-span-2 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
                   <div className="text-[var(--text-muted)] mb-1">Assigned Days</div>
@@ -1053,6 +1085,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
       {notesTask && (
         <TaskNotesPopup
           task={notesTask}
+          readOnly={!canEdit}
           onSaveNotes={handleSaveNotes}
           onClose={() => setNotesTask(null)}
         />

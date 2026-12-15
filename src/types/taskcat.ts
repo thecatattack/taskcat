@@ -41,6 +41,15 @@ export interface SeasonMember {
   profile_id?: string | null;
 }
 
+export type SeasonAccessMode = 'view_only' | 'everyone_edit';
+export type SeasonRole = 'owner' | 'editor' | 'viewer';
+
+export interface SeasonPermissions {
+  owner_id: string | null;
+  editor_ids: string[];
+  general_access: SeasonAccessMode;
+}
+
 export interface Season {
   id: string;
   name: string;

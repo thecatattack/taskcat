@@ -35,6 +35,7 @@ interface SeasonRosterEditorProps {
   subteamOptions: string[];
   existingSeasons?: Season[];
   seasonNameForExport?: string;
+  readOnly?: boolean;
 }
 
 export const SeasonRosterEditor: React.FC<SeasonRosterEditorProps> = ({
@@ -43,6 +44,7 @@ export const SeasonRosterEditor: React.FC<SeasonRosterEditorProps> = ({
   subteamOptions,
   existingSeasons = [],
   seasonNameForExport = 'Season',
+  readOnly = false,
 }) => {
   const [newFirstName, setNewFirstName] = useState('');
   const [newLastInitial, setNewLastInitial] = useState('');
@@ -445,18 +447,20 @@ export const SeasonRosterEditor: React.FC<SeasonRosterEditorProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setShowImportPanel((v) => !v)}
-            className={`btn-alive px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 ${
-              showImportPanel
-                ? 'bg-red-600/15 border-red-500 text-red-500'
-                : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] hover:border-red-500'
-            }`}
-          >
-            <FileUp className="w-3.5 h-3.5" />
-            Import
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => setShowImportPanel((v) => !v)}
+              className={`btn-alive px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 ${
+                showImportPanel
+                  ? 'bg-red-600/15 border-red-500 text-red-500'
+                  : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] hover:border-red-500'
+              }`}
+            >
+              <FileUp className="w-3.5 h-3.5" />
+              Import
+            </button>
+          )}
 
           {members.length > 0 && (
             <>
@@ -489,7 +493,7 @@ export const SeasonRosterEditor: React.FC<SeasonRosterEditorProps> = ({
       </div>
 
       {/* Import Panel (from another season, file, or pasted export/names) */}
-      {showImportPanel && (
+      {!readOnly && showImportPanel && (
         <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold">Import Team Member List</span>
@@ -594,7 +598,8 @@ export const SeasonRosterEditor: React.FC<SeasonRosterEditorProps> = ({
       )}
 
       {/* Add Individual Member (strict "First L." entry) */}
-      <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-2.5">
+      {!readOnly && (
+        <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[var(--text-muted)]">
           <span>
             Enter student name strictly as <strong className="text-[var(--text-primary)]">First L.</strong>
@@ -682,7 +687,8 @@ export const SeasonRosterEditor: React.FC<SeasonRosterEditorProps> = ({
             })}
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {/* Sub-Team Leads Assignment */}
       {allLeadSlots.length > 0 && (
@@ -707,6 +713,7 @@ export const SeasonRosterEditor: React.FC<SeasonRosterEditorProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {allLeadSlots.map((st) => {
               const currentLeadId = leadMemberIdBySubteam.get(st.toLowerCase()) || '';
+              const currentLead = members.find((m) => m.id === currentLeadId) || null;
               const isTeamRole = isTeamLeadershipRole(st);
               return (
                 <div
@@ -718,27 +725,33 @@ export const SeasonRosterEditor: React.FC<SeasonRosterEditorProps> = ({
                   <span className="text-[11px] font-semibold text-[var(--text-primary)] dark:text-white truncate">
                     {st}
                   </span>
-                  <CustomSelect
-                    value={currentLeadId}
-                    disabled={members.length === 0}
-                    onChange={(val) => assignSubteamLead(st, val)}
-                    ariaLabel={`${st} Lead`}
-                    tone="elevated"
-                    warnIfEmpty={members.length > 0 && !currentLeadId}
-                    className="w-[148px] shrink-0"
-                    options={[
-                      {
-                        value: '',
-                        label: members.length === 0 ? 'Add members first' : 'Select lead...',
-                      },
-                      ...members.map((m) => ({
-                        value: m.id,
-                        label: m.name,
-                        description:
-                          m.subteams.length > 0 ? m.subteams.join(' · ') : undefined,
-                      })),
-                    ]}
-                  />
+                  {readOnly ? (
+                    <span className="text-[11px] font-semibold text-[var(--text-secondary)] truncate">
+                      {currentLead ? currentLead.name : 'Unassigned'}
+                    </span>
+                  ) : (
+                    <CustomSelect
+                      value={currentLeadId}
+                      disabled={members.length === 0}
+                      onChange={(val) => assignSubteamLead(st, val)}
+                      ariaLabel={`${st} Lead`}
+                      tone="elevated"
+                      warnIfEmpty={members.length > 0 && !currentLeadId}
+                      className="w-[148px] shrink-0"
+                      options={[
+                        {
+                          value: '',
+                          label: members.length === 0 ? 'Add members first' : 'Select lead...',
+                        },
+                        ...members.map((m) => ({
+                          value: m.id,
+                          label: m.name,
+                          description:
+                            m.subteams.length > 0 ? m.subteams.join(' · ') : undefined,
+                        })),
+                      ]}
+                    />
+                  )}
                 </div>
               );
             })}
@@ -871,26 +884,32 @@ export const SeasonRosterEditor: React.FC<SeasonRosterEditorProps> = ({
                       }}
                       size="xs"
                     />
-                    <input
-                      type="text"
-                      value={inputValue}
-                      onChange={(e) =>
-                        setEditingNames((prev) => ({
-                          ...prev,
-                          [member.id]: e.target.value,
-                        }))
-                      }
-                      onBlur={() => commitMemberRename(member)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          (e.target as HTMLInputElement).blur();
+                    {readOnly ? (
+                      <span className="flex-1 min-w-0 px-1 py-0.5 text-xs font-semibold text-[var(--text-primary)] truncate">
+                        {member.name}
+                      </span>
+                    ) : (
+                      <input
+                        type="text"
+                        value={inputValue}
+                        onChange={(e) =>
+                          setEditingNames((prev) => ({
+                            ...prev,
+                            [member.id]: e.target.value,
+                          }))
                         }
-                      }}
-                      aria-label={`Name for ${member.name}`}
-                      title='Format strictly as "First L." (e.g. Evan M.)'
-                      className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-semibold focus:outline-none focus:border-red-500"
-                    />
+                        onBlur={() => commitMemberRename(member)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            (e.target as HTMLInputElement).blur();
+                          }
+                        }}
+                        aria-label={`Name for ${member.name}`}
+                        title='Format strictly as "First L." (e.g. Evan M.)'
+                        className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-semibold focus:outline-none focus:border-red-500"
+                      />
+                    )}
                     {isAnyLead && (
                       <span
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-500 text-[10px] font-semibold shrink-0"
@@ -901,36 +920,53 @@ export const SeasonRosterEditor: React.FC<SeasonRosterEditorProps> = ({
                       </span>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => removeMember(member.id)}
-                    className="btn-alive p-1.5 rounded-lg hover:bg-red-600/15 text-[var(--text-muted)] hover:text-red-500 shrink-0"
-                    title={`Remove ${member.name}`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      onClick={() => removeMember(member.id)}
+                      className="btn-alive p-1.5 rounded-lg hover:bg-red-600/15 text-[var(--text-muted)] hover:text-red-500 shrink-0"
+                      title={`Remove ${member.name}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1 pl-8">
-                  {leadAssignableSubteams.map((st) => {
-                    const active = member.subteams.some(
-                      (s) => s.toLowerCase() === st.toLowerCase(),
-                    );
-                    return (
-                      <button
-                        key={st}
-                        type="button"
-                        onClick={() => toggleMemberSubteam(member.id, st)}
-                        className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold transition-colors ${
-                          active
-                            ? 'bg-red-600 text-white border-red-600'
-                            : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-red-500'
-                        }`}
-                      >
-                        {st}
-                      </button>
-                    );
-                  })}
+                  {readOnly ? (
+                    member.subteams.length === 0 ? (
+                      <span className="text-[10px] text-[var(--text-muted)]">No subgroups</span>
+                    ) : (
+                      member.subteams.map((st) => (
+                        <span
+                          key={st}
+                          className="px-2 py-0.5 rounded-md border text-[10px] font-semibold bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)]"
+                        >
+                          {st}
+                        </span>
+                      ))
+                    )
+                  ) : (
+                    leadAssignableSubteams.map((st) => {
+                      const active = member.subteams.some(
+                        (s) => s.toLowerCase() === st.toLowerCase(),
+                      );
+                      return (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => toggleMemberSubteam(member.id, st)}
+                          className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold transition-colors ${
+                            active
+                              ? 'bg-red-600 text-white border-red-600'
+                              : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-red-500'
+                          }`}
+                        >
+                          {st}
+                        </button>
+                      );
+                    })
+                  )}
                 </div>
               </div>
             );

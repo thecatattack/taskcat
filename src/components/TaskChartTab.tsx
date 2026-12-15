@@ -11,7 +11,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { encodeSeasonMetadata, seasonMemberToParticipant } from '../lib/roster';
+import {
+  encodeSeasonMetadata,
+  parseSeasonPermissions,
+  seasonMemberToParticipant,
+} from '../lib/roster';
 import {
   getTaskMemberAssignees,
   getTaskSubteams,
@@ -63,6 +67,7 @@ interface TaskChartTabProps {
   profileMap: Map<string, Profile>;
   currentUser: Profile;
   activityLogs: ActivityLog[];
+  canEdit?: boolean;
   onSeasonUpdated?: (season: Season) => void;
   onRefreshData: () => Promise<void>;
 }
@@ -81,6 +86,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   profileMap,
   currentUser,
   activityLogs,
+  canEdit = true,
   onSeasonUpdated,
   onRefreshData,
 }) => {
@@ -167,12 +173,17 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   };
 
   const persistGroupDefaultManagers = async (nextMap: Record<string, ParticipantRef>) => {
+    if (!canEdit) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
     const { data } = await supabase
       .from('seasons')
       .update({
-        visible_columns: encodeSeasonMetadata(seasonRoster, nextMap),
+        visible_columns: encodeSeasonMetadata(
+          seasonRoster,
+          nextMap,
+          parseSeasonPermissions(season),
+        ),
         updated_at: new Date().toISOString(),
       })
       .eq('id', season.id)
@@ -185,7 +196,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
 
   const saveGroup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!groupName.trim() || !groupModal) return;
+    if (!canEdit || !groupName.trim() || !groupModal) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
@@ -234,6 +245,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   };
 
   const deleteGroup = async (group: TaskGroup) => {
+    if (!canEdit) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
     await supabase.from('task_groups').delete().eq('id', group.id);
@@ -247,7 +259,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   };
 
   const handleGroupDrop = async (targetGroupId: string) => {
-    if (!draggedGroupId || draggedGroupId === targetGroupId) {
+    if (!canEdit || !draggedGroupId || draggedGroupId === targetGroupId) {
       setDraggedGroupId(null);
       return;
     }
@@ -309,7 +321,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
     const sourceId = draggedTaskId;
     setDraggedTaskId(null);
     setTaskDropTarget(null);
-    if (!sourceId || sourceId === targetTask.id) return;
+    if (!canEdit || !sourceId || sourceId === targetTask.id) return;
 
     const sourceTask = allComputedTasks.find((t) => t.id === sourceId);
     if (!sourceTask || !canDropTaskOn(sourceTask, targetTask)) return;
@@ -392,7 +404,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
     const sourceId = draggedTaskId;
     setDraggedTaskId(null);
     setTaskDropTarget(null);
-    if (!sourceId) return;
+    if (!canEdit || !sourceId) return;
 
     const sourceTask = allComputedTasks.find((t) => t.id === sourceId);
     // Subtasks cannot be moved out of their parent task into another group
@@ -439,7 +451,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   /* Task CRUD & Duplicate */
   const handleSaveTask = async (payload: TaskFormPayload) => {
     const supabase = getSupabaseClient();
-    if (!supabase || !taskModal) return;
+    if (!canEdit || !supabase || !taskModal) return;
 
     if (taskModal.mode === 'create') {
       const siblingCount = allComputedTasks.filter(
@@ -699,6 +711,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   };
 
   const handleDeleteTask = async (task: ComputedTask) => {
+    if (!canEdit) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
     await supabase.from('tasks').delete().eq('id', task.id);
@@ -712,34 +725,41 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
         <div>
           <h2 className="text-lg font-bold">Task Breakdown & Groups</h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Drag task groups or tasks to reorder WBS numbering · Click any task field to quick-edit.
+            {canEdit
+              ? 'Drag task groups or tasks to reorder WBS numbering · Click any task field to quick-edit.'
+              : 'View-only access · You can inspect tasks, notes, and activity logs.'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreateGroup}
-          className="btn-alive px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" />
-          New Task Group
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={openCreateGroup}
+            className="btn-alive px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            New Task Group
+          </button>
+        )}
       </div>
 
       {sortedGroups.length === 0 ? (
         <div className="surface-card rounded-2xl p-12 text-center">
           <h3 className="text-base font-bold mb-1">No task groups yet</h3>
           <p className="text-xs text-[var(--text-secondary)] mb-5">
-            Create your first subsystem group (e.g. Drivetrain, Intake, Controls, Business) to start
-            adding tasks.
+            {canEdit
+              ? 'Create your first subsystem group (e.g. Drivetrain, Intake, Controls, Business) to start adding tasks.'
+              : 'No subsystem groups have been added to this season yet.'}
           </p>
-          <button
-            type="button"
-            onClick={openCreateGroup}
-            className="btn-alive px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" />
-            Create First Task Group
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={openCreateGroup}
+              className="btn-alive px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Plus className="w-4 h-4" />
+              Create First Task Group
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
@@ -762,8 +782,9 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
               >
                 {/* Group Header (Draggable for group reorder) */}
                 <div
-                  draggable
+                  draggable={canEdit}
                   onDragStart={(e) => {
+                    if (!canEdit) return;
                     e.stopPropagation();
                     setDraggedGroupId(group.id);
                   }}
@@ -771,12 +792,14 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                   className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-elevated)]/65 border-b border-[var(--border-hairline)]"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                      title="Drag group to reorder WBS"
-                    >
-                      <GripVertical className="w-4 h-4" />
-                    </span>
+                    {canEdit && (
+                      <span
+                        className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        title="Drag group to reorder WBS"
+                      >
+                        <GripVertical className="w-4 h-4" />
+                      </span>
+                    )}
                     <span
                       className="w-3.5 h-3.5 rounded-sm shrink-0"
                       style={{ backgroundColor: group.color }}
@@ -798,34 +821,36 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setTaskModal({ mode: 'create', groupId: group.id, parentId: null })
-                      }
-                      className="btn-alive px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add Task
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditGroup(group)}
-                      className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                      title="Edit Group"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => deleteGroup(group)}
-                      className="btn-alive p-1.5 rounded-lg hover:bg-red-600/15 text-[var(--text-muted)] hover:text-red-500"
-                      title="Delete Group"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  {canEdit && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTaskModal({ mode: 'create', groupId: group.id, parentId: null })
+                        }
+                        className="btn-alive px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Add Task
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditGroup(group)}
+                        className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                        title="Edit Group"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteGroup(group)}
+                        className="btn-alive p-1.5 rounded-lg hover:bg-red-600/15 text-[var(--text-muted)] hover:text-red-500"
+                        title="Delete Group"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Group Table */}
@@ -854,7 +879,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                     <table className="w-full text-left border-collapse min-w-[820px]">
                       <thead>
                         <tr className="border-b border-[var(--border-hairline)] text-[11px] font-semibold text-[var(--text-muted)]">
-                          <th className="py-2.5 pl-3 pr-1 w-7" aria-label="Reorder" />
+                          {canEdit && <th className="py-2.5 pl-3 pr-1 w-7" aria-label="Reorder" />}
                           <th className="py-2.5 px-3 w-20">WBS</th>
                           <th className="py-2.5 px-3">Task Name</th>
                           <th className="py-2.5 px-3">Managers</th>
@@ -878,8 +903,9 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                           return (
                             <tr
                               key={task.id}
-                              draggable
+                              draggable={canEdit}
                               onDragStart={(e) => {
+                                if (!canEdit) return;
                                 e.stopPropagation();
                                 setDraggedGroupId(null);
                                 setDraggedTaskId(task.id);
@@ -887,7 +913,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                 e.dataTransfer.setData('text/plain', task.id);
                               }}
                               onDragOver={(e) => {
-                                if (!canDropTaskOn(draggedTask, task)) return;
+                                if (!canEdit || !canDropTaskOn(draggedTask, task)) return;
                                 e.preventDefault();
                                 e.stopPropagation();
                                 const rect = e.currentTarget.getBoundingClientRect();
@@ -901,7 +927,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                 }
                               }}
                               onDrop={(e) => {
-                                if (!canDropTaskOn(draggedTask, task)) return;
+                                if (!canEdit || !canDropTaskOn(draggedTask, task)) return;
                                 e.preventDefault();
                                 e.stopPropagation();
                                 const rect = e.currentTarget.getBoundingClientRect();
@@ -919,18 +945,20 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                 isDropBelow ? 'border-b-2 border-b-red-500' : ''
                               }`}
                             >
-                              <td className="py-2.5 pl-3 pr-1 w-7">
-                                <span
-                                  className="cursor-grab active:cursor-grabbing text-[var(--text-muted)]/60 group-hover/row:text-[var(--text-primary)] inline-flex items-center"
-                                  title={
-                                    task.parent_task_id
-                                      ? 'Drag sub-task to reorder within its parent task'
-                                      : 'Drag task to reorder WBS'
-                                  }
-                                >
-                                  <GripVertical className="w-3.5 h-3.5" />
-                                </span>
-                              </td>
+                              {canEdit && (
+                                <td className="py-2.5 pl-3 pr-1 w-7">
+                                  <span
+                                    className="cursor-grab active:cursor-grabbing text-[var(--text-muted)]/60 group-hover/row:text-[var(--text-primary)] inline-flex items-center"
+                                    title={
+                                      task.parent_task_id
+                                        ? 'Drag sub-task to reorder within its parent task'
+                                        : 'Drag task to reorder WBS'
+                                    }
+                                  >
+                                    <GripVertical className="w-3.5 h-3.5" />
+                                  </span>
+                                </td>
+                              )}
 
                               <td className="py-2.5 px-3 font-mono-tabular text-[var(--text-muted)]">
                                 {task.computed_wbs}
@@ -960,50 +988,55 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                   ) : (
                                     <span className="w-4 inline-block shrink-0" />
                                   )}
-                                  <button
-                                    type="button"
-                                    onClick={() => setNameTask(task)}
-                                    title="Click to edit task name"
-                                    className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] text-left cursor-pointer transition-colors"
-                                  >
-                                    {task.name}
-                                  </button>
+                                  {canEdit ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setNameTask(task)}
+                                      title="Click to edit task name"
+                                      className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] text-left cursor-pointer transition-colors"
+                                    >
+                                      {task.name}
+                                    </button>
+                                  ) : (
+                                    <span className="font-medium text-[var(--text-primary)]">
+                                      {task.name}
+                                    </span>
+                                  )}
                                 </div>
                               </td>
 
                               <td className="py-2.5 px-3">
-                                <button
-                                  type="button"
-                                  onClick={() => setManagersTask(task)}
-                                  title="Click to edit managers"
-                                  className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-left cursor-pointer transition-colors"
-                                >
+                                {canEdit ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setManagersTask(task)}
+                                    title="Click to edit managers"
+                                    className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-left cursor-pointer transition-colors"
+                                  >
+                                    <AvatarStack
+                                      participants={task.managers || []}
+                                      profileMap={profileMap}
+                                    />
+                                  </button>
+                                ) : (
                                   <AvatarStack
                                     participants={task.managers || []}
                                     profileMap={profileMap}
                                   />
-                                </button>
+                                )}
                               </td>
 
                               <td className="py-2.5 px-3">
-                                <button
-                                  type="button"
-                                  onClick={() => setAssigneesTask(task)}
-                                  title="Click to edit assigned team, sub-teams, or members"
-                                  className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-left cursor-pointer transition-colors"
-                                >
-                                  {(() => {
-                                    const fullTeam = isTaskAssignedToFullTeam(task);
-                                    const subteams = getTaskSubteams(task);
-                                    const members = getTaskMemberAssignees(task);
-                                    if (!fullTeam && subteams.length === 0 && members.length === 0) {
-                                      return (
-                                        <span className="text-xs text-[var(--text-muted)]">
-                                          Unassigned
-                                        </span>
-                                      );
-                                    }
-                                    return (
+                                {(() => {
+                                  const fullTeam = isTaskAssignedToFullTeam(task);
+                                  const subteams = getTaskSubteams(task);
+                                  const members = getTaskMemberAssignees(task);
+                                  const content =
+                                    !fullTeam && subteams.length === 0 && members.length === 0 ? (
+                                      <span className="text-xs text-[var(--text-muted)]">
+                                        Unassigned
+                                      </span>
+                                    ) : (
                                       <div className="flex flex-col gap-1">
                                         {fullTeam && (
                                           <span className="text-[11px] font-bold text-[var(--text-primary)]">
@@ -1023,77 +1056,121 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                         )}
                                       </div>
                                     );
-                                  })()}
-                                </button>
+                                  return canEdit ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setAssigneesTask(task)}
+                                      title="Click to edit assigned team, sub-teams, or members"
+                                      className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-left cursor-pointer transition-colors"
+                                    >
+                                      {content}
+                                    </button>
+                                  ) : (
+                                    content
+                                  );
+                                })()}
                               </td>
 
                               <td className="py-2.5 px-3 font-mono-tabular whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={() => setDaysTask(task)}
-                                  title={`${formatTaskDaysVerbose(getTaskScheduledDates(task))} · Click to edit days`}
-                                  className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer transition-colors"
-                                >
-                                  {formatTaskDaysSummary(task)}
-                                </button>
+                                {canEdit ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDaysTask(task)}
+                                    title={`${formatTaskDaysVerbose(getTaskScheduledDates(task))} · Click to edit days`}
+                                    className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer transition-colors"
+                                  >
+                                    {formatTaskDaysSummary(task)}
+                                  </button>
+                                ) : (
+                                  <span
+                                    title={formatTaskDaysVerbose(getTaskScheduledDates(task))}
+                                    className="text-[var(--text-secondary)]"
+                                  >
+                                    {formatTaskDaysSummary(task)}
+                                  </span>
+                                )}
                               </td>
 
                               <td className="py-2.5 px-3 whitespace-nowrap font-mono-tabular">
-                                <button
-                                  type="button"
-                                  onClick={() => setStatusTask(task)}
-                                  title="Click to edit status"
-                                  className={`btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] font-semibold transition-colors cursor-pointer ${
-                                    task.status === 'done'
-                                      ? 'text-emerald-500'
+                                {canEdit ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setStatusTask(task)}
+                                    title="Click to edit status"
+                                    className={`btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] font-semibold transition-colors cursor-pointer ${
+                                      task.status === 'done'
+                                        ? 'text-emerald-500'
+                                        : task.status === 'in_progress'
+                                        ? 'text-amber-500'
+                                        : 'text-red-500'
+                                    }`}
+                                  >
+                                    {task.status === 'done'
+                                      ? 'Done (100%)'
                                       : task.status === 'in_progress'
-                                      ? 'text-amber-500'
-                                      : 'text-red-500'
-                                  }`}
-                                >
-                                  {task.status === 'done'
-                                    ? 'Done (100%)'
-                                    : task.status === 'in_progress'
-                                    ? `In Progress (${task.progress_percent}%)`
-                                    : 'Not Started'}
-                                </button>
+                                      ? `In Progress (${task.progress_percent}%)`
+                                      : 'Not Started'}
+                                  </button>
+                                ) : (
+                                  <span
+                                    className={`font-semibold ${
+                                      task.status === 'done'
+                                        ? 'text-emerald-500'
+                                        : task.status === 'in_progress'
+                                        ? 'text-amber-500'
+                                        : 'text-red-500'
+                                    }`}
+                                  >
+                                    {task.status === 'done'
+                                      ? 'Done (100%)'
+                                      : task.status === 'in_progress'
+                                      ? `In Progress (${task.progress_percent}%)`
+                                      : 'Not Started'}
+                                  </span>
+                                )}
                               </td>
 
                               <td className="py-2.5 px-3">
                                 <div className="flex items-center justify-end gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setTaskModal({
-                                        mode: 'create',
-                                        groupId: group.id,
-                                        parentId: task.id,
-                                      })
-                                    }
-                                    className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                    title="Add Sub-task"
-                                  >
-                                    <Plus className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDuplicateTask(task)}
-                                    disabled={duplicatingTaskId === task.id}
-                                    className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                                    title="Duplicate Task"
-                                  >
-                                    <Copy className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setNotesTask(task)}
-                                    className={`btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] ${
-                                      task.notes ? 'text-amber-500' : 'text-[var(--text-muted)]'
-                                    }`}
-                                    title="View / Edit Notes"
-                                  >
-                                    <StickyNote className="w-3.5 h-3.5" />
-                                  </button>
+                                  {canEdit && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setTaskModal({
+                                            mode: 'create',
+                                            groupId: group.id,
+                                            parentId: task.id,
+                                          })
+                                        }
+                                        className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                        title="Add Sub-task"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDuplicateTask(task)}
+                                        disabled={duplicatingTaskId === task.id}
+                                        className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                                        title="Duplicate Task"
+                                      >
+                                        <Copy className="w-3.5 h-3.5" />
+                                      </button>
+                                    </>
+                                  )}
+                                  {(canEdit || Boolean(task.notes?.trim())) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setNotesTask(task)}
+                                      className={`btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] ${
+                                        task.notes ? 'text-amber-500' : 'text-[var(--text-muted)]'
+                                      }`}
+                                      title={canEdit ? 'View / Edit Notes' : 'View Notes'}
+                                    >
+                                      <StickyNote className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => setActivityTask(task)}
@@ -1102,24 +1179,28 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                   >
                                     <History className="w-3.5 h-3.5" />
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setTaskModal({ mode: 'edit', groupId: group.id, task })
-                                    }
-                                    className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                    title="Edit Task"
-                                  >
-                                    <Edit3 className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteTask(task)}
-                                    className="btn-alive p-1.5 rounded-lg hover:bg-red-600/15 text-[var(--text-muted)] hover:text-red-500"
-                                    title="Delete Task"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
+                                  {canEdit && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setTaskModal({ mode: 'edit', groupId: group.id, task })
+                                        }
+                                        className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                        title="Edit Task"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteTask(task)}
+                                        className="btn-alive p-1.5 rounded-lg hover:bg-red-600/15 text-[var(--text-muted)] hover:text-red-500"
+                                        title="Delete Task"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </>
+                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -1309,6 +1390,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
       {notesTask && (
         <TaskNotesPopup
           task={notesTask}
+          readOnly={!canEdit}
           onSaveNotes={handleSaveNotes}
           onClose={() => setNotesTask(null)}
         />

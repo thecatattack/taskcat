@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
-import { Calendar, FolderKanban, Plus, ArrowRight, X } from 'lucide-react';
-import { encodeSeasonMetadata, normalizeSeasonMembers } from '../lib/roster';
+import { Calendar, Crown, Edit3, Eye, FolderKanban, Plus, ArrowRight, X } from 'lucide-react';
+import {
+  encodeSeasonMetadata,
+  getUserSeasonRole,
+  normalizeSeasonMembers,
+} from '../lib/roster';
 import { createDefaultGanttWeeks, formatTimestamp } from '../lib/wbs';
 import { getSupabaseClient } from '../lib/supabase';
 import type { Profile, Season, SeasonMember } from '../types/taskcat';
@@ -50,7 +54,11 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
         .insert({
           name: name.trim(),
           description: description.trim(),
-          visible_columns: encodeSeasonMetadata(cleanRoster, {}),
+          visible_columns: encodeSeasonMetadata(cleanRoster, {}, {
+            owner_id: profile.id,
+            editor_ids: [],
+            general_access: 'view_only',
+          }),
           created_by: profile.id,
         })
         .select('*')
@@ -139,31 +147,62 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {seasons.map((season) => (
-            <button
-              key={season.id}
-              type="button"
-              onClick={() => onOpenSeason(season.id)}
-              className="surface-interactive rounded-2xl p-6 text-left flex flex-col justify-between min-h-[172px] group"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-3">
-                  <h2 className="text-lg font-bold tracking-tight group-hover:text-red-500 transition-colors">
-                    {season.name}
-                  </h2>
-                  <ArrowRight className="w-4 h-4 text-[var(--text-muted)] group-hover:text-red-500 group-hover:translate-x-0.5 transition-all shrink-0 mt-1" />
+          {seasons.map((season) => {
+            const role = getUserSeasonRole(season, profile.id);
+            return (
+              <button
+                key={season.id}
+                type="button"
+                onClick={() => onOpenSeason(season.id)}
+                className="surface-interactive rounded-2xl p-6 text-left flex flex-col justify-between min-h-[172px] group"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-3">
+                    <h2 className="text-lg font-bold tracking-tight group-hover:text-red-500 transition-colors">
+                      {season.name}
+                    </h2>
+                    <ArrowRight className="w-4 h-4 text-[var(--text-muted)] group-hover:text-red-500 group-hover:translate-x-0.5 transition-all shrink-0 mt-1" />
+                  </div>
+                  <p className="text-sm text-[var(--text-secondary)] mt-2 line-clamp-2">
+                    {season.description || 'No description added yet.'}
+                  </p>
                 </div>
-                <p className="text-sm text-[var(--text-secondary)] mt-2 line-clamp-2">
-                  {season.description || 'No description added yet.'}
-                </p>
-              </div>
 
-              <div className="pt-4 mt-4 border-t border-[var(--border-hairline)] flex items-center gap-2 text-xs text-[var(--text-muted)] font-mono-tabular">
-                <Calendar className="w-3.5 h-3.5 text-red-500" />
-                <span>Created {formatTimestamp(season.created_at)}</span>
-              </div>
-            </button>
-          ))}
+                <div className="pt-4 mt-4 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2 text-xs text-[var(--text-muted)] font-mono-tabular">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Calendar className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                    <span className="truncate">Created {formatTimestamp(season.created_at)}</span>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-sans font-semibold shrink-0 ${
+                      role === 'owner'
+                        ? 'bg-amber-500/10 border-amber-500/35 text-amber-500'
+                        : role === 'editor'
+                        ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-500'
+                        : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {role === 'owner' ? (
+                      <>
+                        <Crown className="w-2.5 h-2.5" />
+                        Owner
+                      </>
+                    ) : role === 'editor' ? (
+                      <>
+                        <Edit3 className="w-2.5 h-2.5" />
+                        Editor
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-2.5 h-2.5" />
+                        View Only
+                      </>
+                    )}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
         </div>
       )}
 

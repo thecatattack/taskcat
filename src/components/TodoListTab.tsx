@@ -64,6 +64,7 @@ interface TodoListTabProps {
   allComputedTasks: ComputedTask[];
   profileMap: Map<string, Profile>;
   currentUser: Profile;
+  canEdit?: boolean;
   onViewInGantt: (taskId: string) => void;
   onRefreshData: () => Promise<void>;
 }
@@ -81,6 +82,7 @@ export const TodoListTab: React.FC<TodoListTabProps> = ({
   allComputedTasks,
   profileMap,
   currentUser,
+  canEdit = true,
   onViewInGantt,
   onRefreshData,
 }) => {
@@ -379,7 +381,7 @@ export const TodoListTab: React.FC<TodoListTabProps> = ({
   };
 
   const handleSaveQuickStatus = async (status: TaskStatus, progressPercent: number) => {
-    if (!statusTask) return;
+    if (!canEdit || !statusTask) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
@@ -412,7 +414,7 @@ export const TodoListTab: React.FC<TodoListTabProps> = ({
   };
 
   const handleSaveNotes = async (notes: string) => {
-    if (!notesTask) return;
+    if (!canEdit || !notesTask) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
@@ -902,27 +904,48 @@ export const TodoListTab: React.FC<TodoListTabProps> = ({
                       </span>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setStatusTask(task)}
-                      title="Click to quick-edit task status"
-                      className={`btn-alive px-2.5 py-1 rounded-lg border text-[11px] font-mono-tabular font-semibold inline-flex items-center gap-1 shrink-0 transition-colors ${
-                        task.status === 'done'
-                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500 hover:border-emerald-500'
-                          : task.status === 'in_progress'
-                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-500 hover:border-amber-500'
-                          : 'bg-red-500/10 border-red-500/30 text-red-500 hover:border-red-500'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-3 h-3 shrink-0" />
-                      <span>
-                        {task.status === 'done'
-                          ? 'Done (100%)'
-                          : task.status === 'in_progress'
-                          ? `In Progress (${task.progress_percent}%)`
-                          : 'Not Started'}
+                    {canEdit ? (
+                      <button
+                        type="button"
+                        onClick={() => setStatusTask(task)}
+                        title="Click to quick-edit task status"
+                        className={`btn-alive px-2.5 py-1 rounded-lg border text-[11px] font-mono-tabular font-semibold inline-flex items-center gap-1 shrink-0 transition-colors ${
+                          task.status === 'done'
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500 hover:border-emerald-500'
+                            : task.status === 'in_progress'
+                            ? 'bg-amber-500/10 border-amber-500/30 text-amber-500 hover:border-amber-500'
+                            : 'bg-red-500/10 border-red-500/30 text-red-500 hover:border-red-500'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        <span>
+                          {task.status === 'done'
+                            ? 'Done (100%)'
+                            : task.status === 'in_progress'
+                            ? `In Progress (${task.progress_percent}%)`
+                            : 'Not Started'}
+                        </span>
+                      </button>
+                    ) : (
+                      <span
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono-tabular font-semibold inline-flex items-center gap-1 shrink-0 ${
+                          task.status === 'done'
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                            : task.status === 'in_progress'
+                            ? 'bg-amber-500/10 border-amber-500/30 text-amber-500'
+                            : 'bg-red-500/10 border-red-500/30 text-red-500'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        <span>
+                          {task.status === 'done'
+                            ? 'Done (100%)'
+                            : task.status === 'in_progress'
+                            ? `In Progress (${task.progress_percent}%)`
+                            : 'Not Started'}
+                        </span>
                       </span>
-                    </button>
+                    )}
                   </div>
 
                   <h4 className="text-base font-bold leading-snug text-[var(--text-primary)]">
@@ -977,16 +1000,18 @@ export const TodoListTab: React.FC<TodoListTabProps> = ({
                     </span>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setNotesTask(task)}
-                        className={`btn-alive px-2 py-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[11px] font-semibold inline-flex items-center gap-1 ${
-                          hasNotes ? 'text-amber-500' : 'text-[var(--text-muted)]'
-                        }`}
-                      >
-                        <StickyNote className="w-3.5 h-3.5" />
-                        <span>{hasNotes ? 'Notes' : 'Add Note'}</span>
-                      </button>
+                      {(canEdit || hasNotes) && (
+                        <button
+                          type="button"
+                          onClick={() => setNotesTask(task)}
+                          className={`btn-alive px-2 py-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[11px] font-semibold inline-flex items-center gap-1 ${
+                            hasNotes ? 'text-amber-500' : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          <StickyNote className="w-3.5 h-3.5" />
+                          <span>{hasNotes ? 'Notes' : 'Add Note'}</span>
+                        </button>
+                      )}
 
                       <button
                         type="button"
@@ -1084,38 +1109,61 @@ export const TodoListTab: React.FC<TodoListTabProps> = ({
 
                 {/* Right: Quick Status, Notes, View on Gantt */}
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setStatusTask(task)}
-                    title="Click to quick-edit task status"
-                    className={`btn-alive px-2.5 py-1 rounded-lg border text-[11px] font-mono-tabular font-semibold inline-flex items-center gap-1 transition-colors ${
-                      task.status === 'done'
-                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500 hover:border-emerald-500'
-                        : task.status === 'in_progress'
-                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-500 hover:border-amber-500'
-                        : 'bg-red-500/10 border-red-500/30 text-red-500 hover:border-red-500'
-                    }`}
-                  >
-                    <CheckCircle2 className="w-3 h-3 shrink-0" />
-                    <span>
-                      {task.status === 'done'
-                        ? 'Done (100%)'
-                        : task.status === 'in_progress'
-                        ? `In Progress (${task.progress_percent}%)`
-                        : 'Not Started'}
+                  {canEdit ? (
+                    <button
+                      type="button"
+                      onClick={() => setStatusTask(task)}
+                      title="Click to quick-edit task status"
+                      className={`btn-alive px-2.5 py-1 rounded-lg border text-[11px] font-mono-tabular font-semibold inline-flex items-center gap-1 transition-colors ${
+                        task.status === 'done'
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500 hover:border-emerald-500'
+                          : task.status === 'in_progress'
+                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-500 hover:border-amber-500'
+                          : 'bg-red-500/10 border-red-500/30 text-red-500 hover:border-red-500'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      <span>
+                        {task.status === 'done'
+                          ? 'Done (100%)'
+                          : task.status === 'in_progress'
+                          ? `In Progress (${task.progress_percent}%)`
+                          : 'Not Started'}
+                      </span>
+                    </button>
+                  ) : (
+                    <span
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono-tabular font-semibold inline-flex items-center gap-1 ${
+                        task.status === 'done'
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                          : task.status === 'in_progress'
+                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-500'
+                          : 'bg-red-500/10 border-red-500/30 text-red-500'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      <span>
+                        {task.status === 'done'
+                          ? 'Done (100%)'
+                          : task.status === 'in_progress'
+                          ? `In Progress (${task.progress_percent}%)`
+                          : 'Not Started'}
+                      </span>
                     </span>
-                  </button>
+                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => setNotesTask(task)}
-                    className={`btn-alive px-2 py-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[11px] font-semibold inline-flex items-center gap-1 ${
-                      hasNotes ? 'text-amber-500' : 'text-[var(--text-muted)]'
-                    }`}
-                  >
-                    <StickyNote className="w-3.5 h-3.5" />
-                    <span>{hasNotes ? 'Notes' : 'Add Note'}</span>
-                  </button>
+                  {(canEdit || hasNotes) && (
+                    <button
+                      type="button"
+                      onClick={() => setNotesTask(task)}
+                      className={`btn-alive px-2 py-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[11px] font-semibold inline-flex items-center gap-1 ${
+                        hasNotes ? 'text-amber-500' : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      <StickyNote className="w-3.5 h-3.5" />
+                      <span>{hasNotes ? 'Notes' : 'Add Note'}</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1145,6 +1193,7 @@ export const TodoListTab: React.FC<TodoListTabProps> = ({
       {notesTask && (
         <TaskNotesPopup
           task={notesTask}
+          readOnly={!canEdit}
           onSaveNotes={handleSaveNotes}
           onClose={() => setNotesTask(null)}
         />

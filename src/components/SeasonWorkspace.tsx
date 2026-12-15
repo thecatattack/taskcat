@@ -3,18 +3,23 @@ import {
   ArrowLeft,
   BarChart3,
   CheckSquare,
+  Crown,
   Edit3,
+  Eye,
   GanttChartSquare,
   History,
   ListTree,
+  Share2,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
 import {
   encodeSeasonMetadata,
+  getUserSeasonRole,
   normalizeSeasonMembers,
   parseGroupDefaultManagers,
+  parseSeasonPermissions,
   parseSeasonRoster,
   seasonMemberToParticipant,
 } from '../lib/roster';
@@ -34,6 +39,7 @@ import type {
 import { ActivityLogTab } from './ActivityLogTab';
 import { GanttChartTab } from './GanttChartTab';
 import { OverviewTab } from './OverviewTab';
+import { SeasonPermissionsModal } from './SeasonPermissionsModal';
 import { SeasonRosterEditor } from './SeasonRosterEditor';
 import { TaskChartTab } from './TaskChartTab';
 import { TodoListTab } from './TodoListTab';
@@ -81,6 +87,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
   const [showRosterModal, setShowRosterModal] = useState(false);
   const [rosterDraft, setRosterDraft] = useState<SeasonMember[]>([]);
   const [savingRoster, setSavingRoster] = useState(false);
+  const [showPermissionsModal, setShowPermissionsModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [focusedGanttTaskId, setFocusedGanttTaskId] = useState<string | null>(null);
 
@@ -164,10 +171,24 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
 
   const seasonRoster = useMemo(() => parseSeasonRoster(season), [season]);
   const groupDefaultManagers = useMemo(() => parseGroupDefaultManagers(season), [season]);
+  const seasonPermissions = useMemo(() => parseSeasonPermissions(season), [season]);
+  const userRole = useMemo(
+    () => getUserSeasonRole(season, currentUser.id),
+    [season, currentUser.id],
+  );
+  const isOwner = userRole === 'owner';
+  const canEdit = userRole === 'owner' || userRole === 'editor';
+  const ownerProfile = useMemo(
+    () =>
+      seasonPermissions.owner_id
+        ? profileMap.get(seasonPermissions.owner_id) || null
+        : null,
+    [seasonPermissions.owner_id, profileMap],
+  );
 
   const handleSaveSeasonMeta = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!season || !editName.trim()) return;
+    if (!season || !canEdit || !editName.trim()) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
@@ -211,7 +232,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
   };
 
   const handleSaveRoster = async () => {
-    if (!season) return;
+    if (!season || !canEdit) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
@@ -226,7 +247,11 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           syncedGroupManagers[gId] = seasonMemberToParticipant(matched);
         }
       }
-      const encoded = encodeSeasonMetadata(cleanRoster, syncedGroupManagers);
+      const encoded = encodeSeasonMetadata(
+        cleanRoster,
+        syncedGroupManagers,
+        seasonPermissions,
+      );
 
       const { data } = await supabase
         .from('seasons')
@@ -293,7 +318,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
   };
 
   const handleDeleteSeason = async () => {
-    if (!season) return;
+    if (!season || !isOwner) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
     await supabase.from('seasons').delete().eq('id', season.id);
@@ -351,26 +376,77 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div className="min-w-0">
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight truncate">{season.name}</h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight truncate">
+                {season.name}
+              </h1>
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[11px] font-semibold shrink-0 ${
+                  userRole === 'owner'
+                    ? 'bg-amber-500/15 border-amber-500/35 text-amber-500'
+                    : userRole === 'editor'
+                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-500'
+                    : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)]'
+                }`}
+              >
+                {userRole === 'owner' ? (
+                  <>
+                    <Crown className="w-3 h-3" />
+                    Owner
+                  </>
+                ) : userRole === 'editor' ? (
+                  <>
+                    <Edit3 className="w-3 h-3" />
+                    Can Edit
+                  </>
+                ) : (
+                  <>
+                    <Eye className="w-3 h-3" />
+                    View Only
+                  </>
+                )}
+              </span>
+            </div>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
               {season.description || 'No description set for this season.'}
             </p>
+            {!canEdit && (
+              <p className="text-[11px] text-[var(--text-muted)] mt-1">
+                View-only access · Ask{' '}
+                <strong className="text-[var(--text-primary)]">
+                  {ownerProfile?.display_name || 'the season owner'}
+                </strong>{' '}
+                or an Admin for edit permissions.
+              </p>
+            )}
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setEditName(season.name);
-              setEditDesc(season.description || '');
-              setShowEditSeason(true);
-            }}
-            className="btn-alive px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-red-500 text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <Edit3 className="w-3.5 h-3.5" />
-            Edit Season
-          </button>
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => setShowPermissionsModal(true)}
+              className="btn-alive px-3 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              Share & Permissions
+            </button>
+          )}
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditName(season.name);
+                setEditDesc(season.description || '');
+                setShowEditSeason(true);
+              }}
+              className="btn-alive px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-red-500 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              Edit Season
+            </button>
+          )}
           <button
             type="button"
             onClick={handleOpenRosterModal}
@@ -379,14 +455,16 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
             <Users className="w-3.5 h-3.5 text-red-500" />
             Team Members ({seasonRoster.length})
           </button>
-          <button
-            type="button"
-            onClick={() => setShowDeleteConfirm(true)}
-            className="btn-alive px-3 py-2 rounded-xl bg-red-600/10 border border-red-600/30 hover:bg-red-600 hover:text-white text-red-500 text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            Delete Season
-          </button>
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => setShowDeleteConfirm(true)}
+              className="btn-alive px-3 py-2 rounded-xl bg-red-600/10 border border-red-600/30 hover:bg-red-600 hover:text-white text-red-500 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete Season
+            </button>
+          )}
         </div>
       </div>
 
@@ -437,6 +515,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           profileMap={profileMap}
           currentUser={currentUser}
           activityLogs={logs}
+          canEdit={canEdit}
           onSeasonUpdated={(updated) => {
             setSeason(updated);
             onSeasonUpdated?.(updated);
@@ -457,6 +536,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           profiles={profiles}
           profileMap={profileMap}
           currentUser={currentUser}
+          canEdit={canEdit}
           focusedTaskId={focusedGanttTaskId}
           onClearFocusedTask={() => setFocusedGanttTaskId(null)}
           onRefreshData={loadSeasonBundle}
@@ -473,6 +553,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           allComputedTasks={allComputedTasks}
           profileMap={profileMap}
           currentUser={currentUser}
+          canEdit={canEdit}
           onViewInGantt={(taskId) => {
             setFocusedGanttTaskId(taskId);
             onChangeTab('gantt');
@@ -576,6 +657,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
                 subteamOptions={subteamOptions}
                 existingSeasons={allSeasons.filter((s) => s.id !== season.id)}
                 seasonNameForExport={season.name}
+                readOnly={!canEdit}
               />
             </div>
 
@@ -585,23 +667,40 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
                 onClick={() => setShowRosterModal(false)}
                 className="btn-alive px-4 py-2 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold"
               >
-                Cancel
+                {canEdit ? 'Cancel' : 'Close'}
               </button>
-              <button
-                type="button"
-                disabled={savingRoster}
-                onClick={handleSaveRoster}
-                className="btn-alive px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold disabled:opacity-60"
-              >
-                {savingRoster ? 'Saving...' : 'Save Team List'}
-              </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  disabled={savingRoster}
+                  onClick={handleSaveRoster}
+                  className="btn-alive px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold disabled:opacity-60"
+                >
+                  {savingRoster ? 'Saving...' : 'Save Team List'}
+                </button>
+              )}
             </div>
           </div>
         </div>
       )}
 
+      {/* Share & Permissions Modal (Owner only) */}
+      {showPermissionsModal && isOwner && (
+        <SeasonPermissionsModal
+          season={season}
+          accounts={profiles}
+          currentUser={currentUser}
+          onUpdated={(updated) => {
+            setSeason(updated);
+            onSeasonUpdated?.(updated);
+            loadSeasonBundle();
+          }}
+          onClose={() => setShowPermissionsModal(false)}
+        />
+      )}
+
       {/* Delete Season Confirmation */}
-      {showDeleteConfirm && (
+      {showDeleteConfirm && isOwner && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
           onClick={() => setShowDeleteConfirm(false)}

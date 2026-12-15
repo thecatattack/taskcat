@@ -630,13 +630,15 @@ export const TaskDaysPopup: React.FC<{
 /* 5. Task Notes Popup */
 export const TaskNotesPopup: React.FC<{
   task: ComputedTask;
+  readOnly?: boolean;
   onSaveNotes: (notes: string) => Promise<void>;
   onClose: () => void;
-}> = ({ task, onSaveNotes, onClose }) => {
+}> = ({ task, readOnly = false, onSaveNotes, onClose }) => {
   const [notes, setNotes] = useState(task.notes || '');
   const [saving, setSaving] = useState(false);
 
   const handleSave = async () => {
+    if (readOnly) return;
     setSaving(true);
     try {
       await onSaveNotes(notes);
@@ -656,8 +658,8 @@ export const TaskNotesPopup: React.FC<{
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
-          <div className="flex items-center gap-2">
-            <StickyNote className="w-4 h-4 text-red-500" />
+          <div className="flex items-center gap-2 min-w-0">
+            <StickyNote className="w-4 h-4 text-red-500 shrink-0" />
             <h3 className="text-sm font-bold truncate">
               Notes · {task.computed_wbs} {task.name}
             </h3>
@@ -665,7 +667,7 @@ export const TaskNotesPopup: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            className="btn-alive p-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+            className="btn-alive p-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -674,9 +676,18 @@ export const TaskNotesPopup: React.FC<{
         <textarea
           rows={6}
           value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          placeholder="Write build notes, part links, or inspection checklists..."
-          className="w-full mt-4 px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm focus:outline-none focus:border-red-500 resize-none"
+          readOnly={readOnly}
+          onChange={(e) => {
+            if (!readOnly) setNotes(e.target.value);
+          }}
+          placeholder={
+            readOnly
+              ? 'No notes written for this task.'
+              : 'Write build notes, part links, or inspection checklists...'
+          }
+          className={`w-full mt-4 px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm focus:outline-none resize-none ${
+            readOnly ? 'cursor-default text-[var(--text-secondary)]' : 'focus:border-red-500'
+          }`}
         />
 
         <div className="flex justify-end gap-2 mt-4">
@@ -687,14 +698,16 @@ export const TaskNotesPopup: React.FC<{
           >
             Close
           </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className="btn-alive px-4 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold"
-          >
-            {saving ? 'Saving...' : 'Save Notes'}
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving}
+              className="btn-alive px-4 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold"
+            >
+              {saving ? 'Saving...' : 'Save Notes'}
+            </button>
+          )}
         </div>
       </div>
     </div>
