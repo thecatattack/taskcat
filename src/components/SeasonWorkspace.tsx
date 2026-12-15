@@ -583,6 +583,8 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
         <OverviewTab
           groups={groups}
           tasks={allComputedTasks}
+          weeks={weeks}
+          subteamOptions={subteamOptions}
           profiles={profiles}
           seasonRoster={seasonRoster}
           colorMode={colorMode}

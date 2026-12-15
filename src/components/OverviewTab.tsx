@@ -11,13 +11,14 @@ import {
   PieController,
   Tooltip,
 } from 'chart.js';
-import { Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { Calendar, CalendarRange, ChevronLeft, ChevronRight, Layers, X } from 'lucide-react';
 import {
+  DEFAULT_SUBTEAMS,
+  FULL_TEAM_LABEL,
   getTaskMemberAssignees,
   getTaskSubteams,
-  isFullTeamRef,
-  isSubteamParticipant,
   isTaskAssignedToFullTeam,
+  normalizeSubteamList,
 } from '../lib/subteams';
 import {
   addDays,
@@ -29,6 +30,7 @@ import {
 import type {
   ColorMode,
   ComputedTask,
+  GanttWeek,
   ParticipantRef,
   Profile,
   SeasonMember,
@@ -56,6 +58,8 @@ Chart.register(
 interface OverviewTabProps {
   groups: TaskGroup[];
   tasks: ComputedTask[];
+  weeks?: GanttWeek[];
+  subteamOptions?: string[];
   profiles: Profile[];
   seasonRoster?: SeasonMember[];
   colorMode: ColorMode;
@@ -64,6 +68,8 @@ interface OverviewTabProps {
 export const OverviewTab: React.FC<OverviewTabProps> = ({
   groups,
   tasks,
+  weeks = [],
+  subteamOptions = DEFAULT_SUBTEAMS,
   profiles,
   seasonRoster = [],
   colorMode,
@@ -78,6 +84,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   const [selectedCalendarDate, setSelectedCalendarDate] = useState<string | null>(null);
   const [selectedParticipant, setSelectedParticipant] = useState<ParticipantRef | null>(null);
   const [selectedSubteam, setSelectedSubteam] = useState<string | null>(null);
+  const [workloadView, setWorkloadView] = useState<'subteam' | 'week'>('subteam');
 
   const statusCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const groupCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -196,27 +203,77 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     };
   }, [tasks]);
 
-  // Build unique participants list across profiles + manually typed names
-  const allParticipants = useMemo(() => {
-    const map = new Map<string, ParticipantRef>();
-    for (const p of profiles) {
-      map.set(p.id, {
-        id: p.id,
-        name: p.display_name,
-        avatar_url: p.avatar_url,
-        is_manual: false,
+  // Anonymous aggregated workload by Sub-Team (no individual member names or stats)
+  const subteamWorkload = useMemo(() => {
+    const taskSubteams = tasks.flatMap((t) => getTaskSubteams(t));
+    const allSubs = normalizeSubteamList([...subteamOptions, ...taskSubteams]);
+    const rows: {
+      label: string;
+      done: number;
+      inProgress: number;
+      notStarted: number;
+      total: number;
+    }[] = [];
+
+    for (const st of allSubs) {
+      const subLower = st.toLowerCase();
+      const matching = tasks.filter((t) =>
+        getTaskSubteams(t).some((s) => s.toLowerCase() === subLower),
+      );
+      if (matching.length === 0) continue;
+      rows.push({
+        label: st,
+        done: matching.filter((t) => t.status === 'done').length,
+        inProgress: matching.filter((t) => t.status === 'in_progress').length,
+        notStarted: matching.filter((t) => t.status === 'not_started').length,
+        total: matching.length,
       });
     }
-    for (const t of tasks) {
-      for (const m of [...(t.managers || []), ...(t.assignees || [])]) {
-        if (isSubteamParticipant(m) || isFullTeamRef(m)) continue;
-        if (!map.has(m.id)) {
-          map.set(m.id, m);
-        }
-      }
+
+    const fullTeamTasks = tasks.filter((t) => isTaskAssignedToFullTeam(t));
+    if (fullTeamTasks.length > 0) {
+      rows.push({
+        label: FULL_TEAM_LABEL,
+        done: fullTeamTasks.filter((t) => t.status === 'done').length,
+        inProgress: fullTeamTasks.filter((t) => t.status === 'in_progress').length,
+        notStarted: fullTeamTasks.filter((t) => t.status === 'not_started').length,
+        total: fullTeamTasks.length,
+      });
     }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [profiles, tasks]);
+
+    const generalTasks = tasks.filter(
+      (t) => !isTaskAssignedToFullTeam(t) && getTaskSubteams(t).length === 0,
+    );
+    if (generalTasks.length > 0) {
+      rows.push({
+        label: 'General / No Sub-Team',
+        done: generalTasks.filter((t) => t.status === 'done').length,
+        inProgress: generalTasks.filter((t) => t.status === 'in_progress').length,
+        notStarted: generalTasks.filter((t) => t.status === 'not_started').length,
+        total: generalTasks.length,
+      });
+    }
+
+    return rows.sort((a, b) => b.total - a.total);
+  }, [tasks, subteamOptions]);
+
+  // Anonymous aggregated workload across Build & Comp Weeks
+  const weeklyWorkload = useMemo(() => {
+    const sorted = [...weeks].sort((a, b) => a.sort_order - b.sort_order);
+    return sorted.map((w) => {
+      const end = w.end_date < w.start_date ? w.start_date : w.end_date;
+      const matching = tasks.filter((t) =>
+        getTaskScheduledDates(t).some((d) => d >= w.start_date && d <= end),
+      );
+      return {
+        label: w.label,
+        done: matching.filter((t) => t.status === 'done').length,
+        inProgress: matching.filter((t) => t.status === 'in_progress').length,
+        notStarted: matching.filter((t) => t.status === 'not_started').length,
+        total: matching.length,
+      };
+    });
+  }, [weeks, tasks]);
 
   // Render Chart.js visualizations
   useEffect(() => {
@@ -301,52 +358,62 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     }
 
     if (workloadCanvasRef.current) {
-      const topMembers = allParticipants
-        .map((p) => {
-          const managing = tasks.filter((t) => (t.managers || []).some((m) => m.id === p.id)).length;
-          const assigned = tasks.filter((t) => (t.assignees || []).some((a) => a.id === p.id)).length;
-          return { name: p.name, managing, assigned, total: managing + assigned };
-        })
-        .filter((x) => x.total > 0)
-        .sort((a, b) => b.total - a.total)
-        .slice(0, 8);
-
-      charts.push(
-        new Chart(workloadCanvasRef.current, {
-          type: 'bar',
-          data: {
-            labels: topMembers.map((m) => m.name),
-            datasets: [
-              { label: 'Managing', data: topMembers.map((m) => m.managing), backgroundColor: '#DC2626', borderRadius: 4 },
-              { label: 'Assigned', data: topMembers.map((m) => m.assigned), backgroundColor: '#2563EB', borderRadius: 4 },
-            ],
-          },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            scales: {
-              x: { ticks: { color: textColor }, grid: { display: false } },
-              y: {
-                beginAtZero: true,
-                ticks: { color: textColor, precision: 0 },
-                grid: { color: gridColor },
+      const activeSeries = workloadView === 'subteam' ? subteamWorkload : weeklyWorkload;
+      if (activeSeries.length > 0) {
+        charts.push(
+          new Chart(workloadCanvasRef.current, {
+            type: 'bar',
+            data: {
+              labels: activeSeries.map((item) => item.label),
+              datasets: [
+                {
+                  label: 'Done',
+                  data: activeSeries.map((item) => item.done),
+                  backgroundColor: '#16A34A',
+                  borderRadius: 4,
+                },
+                {
+                  label: 'In Progress',
+                  data: activeSeries.map((item) => item.inProgress),
+                  backgroundColor: '#D97706',
+                  borderRadius: 4,
+                },
+                {
+                  label: 'Not Started',
+                  data: activeSeries.map((item) => item.notStarted),
+                  backgroundColor: '#DC2626',
+                  borderRadius: 4,
+                },
+              ],
+            },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              scales: {
+                x: { stacked: true, ticks: { color: textColor }, grid: { display: false } },
+                y: {
+                  stacked: true,
+                  beginAtZero: true,
+                  ticks: { color: textColor, precision: 0 },
+                  grid: { color: gridColor },
+                },
+              },
+              plugins: {
+                legend: {
+                  position: 'bottom',
+                  labels: { color: textColor, boxWidth: 12 },
+                },
               },
             },
-            plugins: {
-              legend: {
-                position: 'bottom',
-                labels: { color: textColor, boxWidth: 12 },
-              },
-            },
-          },
-        }),
-      );
+          }),
+        );
+      }
     }
 
     return () => {
       charts.forEach((c) => c.destroy());
     };
-  }, [stats, groups, tasks, allParticipants, colorMode]);
+  }, [stats, groups, tasks, subteamWorkload, weeklyWorkload, workloadView, colorMode]);
 
   return (
     <div className="space-y-6">
@@ -416,11 +483,51 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         </div>
 
         <div className="lg:col-span-2 surface-card rounded-2xl p-6 flex flex-col">
-          <h3 className="text-sm font-bold mb-4">Team Workload (Managing vs. Assigned)</h3>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div>
+              <h3 className="text-sm font-bold">
+                Team Workload ({workloadView === 'subteam' ? 'By Sub-Team' : 'By Build Week'})
+              </h3>
+              <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                Aggregated task volume across {workloadView === 'subteam' ? 'sub-teams' : 'scheduled weeks'} without individual member breakdowns.
+              </p>
+            </div>
+            <div className="inline-flex p-0.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+              <button
+                type="button"
+                onClick={() => setWorkloadView('subteam')}
+                className={`btn-alive px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                  workloadView === 'subteam'
+                    ? 'bg-red-600 text-white shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Layers className="w-3 h-3" />
+                By Sub-Team
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkloadView('week')}
+                className={`btn-alive px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                  workloadView === 'week'
+                    ? 'bg-red-600 text-white shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <CalendarRange className="w-3 h-3" />
+                By Week
+              </button>
+            </div>
+          </div>
+
           <div className="relative h-64">
             {tasks.length === 0 ? (
               <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
-                Assign tasks to team members to view workload distribution.
+                Add tasks to view aggregated team workload distribution.
+              </div>
+            ) : workloadView === 'week' && weeklyWorkload.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
+                Configure build weeks in the Gantt Chart tab to view weekly workload.
               </div>
             ) : (
               <canvas ref={workloadCanvasRef} />

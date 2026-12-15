@@ -1343,6 +1343,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
           groups={sortedGroups}
           groupDefaultManagers={groupDefaultManagers}
           weeks={weeks}
+          allTasks={allComputedTasks}
           subteamOptions={subteamOptions}
           seasonRoster={seasonRoster}
           currentUser={currentUser}

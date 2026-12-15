@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar, Layers, Plus, Users, X } from 'lucide-react';
+import { BarChart3, Calendar, Layers, Plus, Users, X } from 'lucide-react';
 import {
   DEFAULT_SUBTEAMS,
   getTaskMemberAssignees,
@@ -55,6 +55,7 @@ interface TaskFormModalProps {
   groups: TaskGroup[];
   groupDefaultManagers?: Record<string, ParticipantRef>;
   weeks?: GanttWeek[];
+  allTasks?: ComputedTask[];
   subteamOptions?: string[];
   seasonRoster: SeasonMember[];
   currentUser: Profile;
@@ -70,6 +71,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   groups,
   groupDefaultManagers = {},
   weeks = [],
+  allTasks = [],
   subteamOptions = DEFAULT_SUBTEAMS,
   seasonRoster,
   currentUser,
@@ -99,6 +101,10 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
     initialTask ? getTaskScheduledDates(initialTask) : [],
   );
   const [customDate, setCustomDate] = useState('');
+  const [showDayWorkload, setShowDayWorkload] = useState<boolean>(
+    () => localStorage.getItem('taskcat_task_form_day_workload') === 'true',
+  );
+  const [hoveredWorkloadDate, setHoveredWorkloadDate] = useState<string | null>(null);
   const [status, setStatus] = useState<TaskStatus>(initialTask?.status || 'not_started');
   const [progress, setProgress] = useState<number>(
     initialTask?.status === 'done'
@@ -109,6 +115,38 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  const toggleShowDayWorkload = () => {
+    setShowDayWorkload((prev) => {
+      const next = !prev;
+      localStorage.setItem('taskcat_task_form_day_workload', String(next));
+      return next;
+    });
+  };
+
+  const workloadByDate = useMemo(() => {
+    const map = new Map<
+      string,
+      { total: number; active: number; done: number; tasks: ComputedTask[] }
+    >();
+    for (const t of allTasks) {
+      if (mode === 'edit' && initialTask && t.id === initialTask.id) continue;
+      for (const dateStr of getTaskScheduledDates(t)) {
+        const entry = map.get(dateStr) || {
+          total: 0,
+          active: 0,
+          done: 0,
+          tasks: [],
+        };
+        entry.total += 1;
+        if (t.status === 'done') entry.done += 1;
+        else entry.active += 1;
+        entry.tasks.push(t);
+        map.set(dateStr, entry);
+      }
+    }
+    return map;
+  }, [allTasks, mode, initialTask]);
 
   const sortedWeeks = useMemo(
     () => [...weeks].sort((a, b) => a.sort_order - b.sort_order),
@@ -319,19 +357,61 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                   · {selectedDates.length} {selectedDates.length === 1 ? 'day' : 'days'} selected
                 </span>
               </div>
-              {selectedDates.length > 0 && (
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setSelectedDates([])}
-                  className="text-xs font-semibold text-red-500 hover:underline"
+                  onClick={toggleShowDayWorkload}
+                  aria-pressed={showDayWorkload}
+                  className={`btn-alive px-2.5 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                    showDayWorkload
+                      ? 'bg-red-600/15 border-red-500 text-red-500'
+                      : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-red-500'
+                  }`}
+                  title="Toggle existing scheduled task count on each day"
                 >
-                  Clear all
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>{showDayWorkload ? 'Hide Day Workload' : 'Show Day Workload'}</span>
                 </button>
-              )}
+                {selectedDates.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDates([])}
+                    className="text-xs font-semibold text-red-500 hover:underline"
+                  >
+                    Clear all
+                  </button>
+                )}
+              </div>
             </div>
 
+            {showDayWorkload && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[11px]">
+                <span className="text-[var(--text-muted)] font-medium">
+                  Existing workload per day{mode === 'edit' ? ' (other tasks)' : ''}:
+                </span>
+                <div className="flex flex-wrap items-center gap-2.5 font-mono-tabular text-[10px]">
+                  <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
+                    <span className="w-2 h-2 rounded-full bg-[var(--border-hairline)]" />
+                    0 Open
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-emerald-500 font-semibold">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                    1–2 Light
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-amber-500 font-semibold">
+                    <span className="w-2 h-2 rounded-full bg-amber-500" />
+                    3–4 Moderate
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-red-500 font-semibold">
+                    <span className="w-2 h-2 rounded-full bg-red-500" />
+                    5+ Heavy
+                  </span>
+                </div>
+              </div>
+            )}
+
             {weekRows.length > 0 && (
-              <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+              <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
                 {weekRows.map(({ week, days }) => {
                   const allSelected = days.every((d) => selectedSet.has(d.dateStr));
                   return (
@@ -349,22 +429,83 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                       <div className="flex items-center gap-1 flex-wrap flex-1">
                         {days.map((d) => {
                           const active = selectedSet.has(d.dateStr);
+                          const load = workloadByDate.get(d.dateStr);
+                          const count = load?.total || 0;
+                          const loadBarClass =
+                            count >= 5
+                              ? 'bg-red-500'
+                              : count >= 3
+                              ? 'bg-amber-500'
+                              : count >= 1
+                              ? 'bg-emerald-500'
+                              : 'bg-[var(--border-hairline)]';
+                          const loadTextClass =
+                            count >= 5
+                              ? 'text-red-500'
+                              : count >= 3
+                              ? 'text-amber-500'
+                              : count >= 1
+                              ? 'text-emerald-500'
+                              : 'text-[var(--text-muted)]';
+                          const unselectedWorkloadBorder =
+                            showDayWorkload && !active
+                              ? count >= 5
+                                ? 'border-red-500/45 bg-red-500/5 hover:border-red-500'
+                                : count >= 3
+                                ? 'border-amber-500/45 bg-amber-500/5 hover:border-amber-500'
+                                : count >= 1
+                                ? 'border-emerald-500/35 bg-emerald-500/5 hover:border-emerald-500'
+                                : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] hover:border-red-500'
+                              : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] hover:border-red-500';
+
                           return (
                             <button
                               key={d.dateStr}
                               type="button"
                               onClick={() => toggleDate(d.dateStr)}
-                              title={`${d.letter} · ${formatShortDate(d.dateStr)} (${d.dateStr})`}
-                              className={`btn-alive w-8 h-9 rounded-lg border flex flex-col items-center justify-center leading-none transition-colors ${
+                              onMouseEnter={() => {
+                                if (showDayWorkload) setHoveredWorkloadDate(d.dateStr);
+                              }}
+                              onFocus={() => {
+                                if (showDayWorkload) setHoveredWorkloadDate(d.dateStr);
+                              }}
+                              title={
+                                showDayWorkload
+                                  ? `${d.letter} · ${formatShortDate(d.dateStr)} — ${count} ${
+                                      count === 1 ? 'task' : 'tasks'
+                                    } scheduled${
+                                      load ? ` (${load.active} active, ${load.done} done)` : ''
+                                    }`
+                                  : `${d.letter} · ${formatShortDate(d.dateStr)} (${d.dateStr})`
+                              }
+                              className={`btn-alive relative rounded-lg border flex flex-col items-center justify-center leading-none transition-colors overflow-hidden ${
+                                showDayWorkload ? 'w-9 h-12 pb-1' : 'w-8 h-9'
+                              } ${
                                 active
                                   ? 'bg-red-600 text-white border-red-600 shadow-sm'
-                                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:border-red-500'
+                                  : `text-[var(--text-secondary)] ${unselectedWorkloadBorder}`
                               }`}
                             >
                               <span className="text-[10px] font-bold">{d.letter}</span>
                               <span className="text-[9px] font-mono-tabular opacity-80 mt-0.5">
                                 {d.dayNum}
                               </span>
+                              {showDayWorkload && (
+                                <>
+                                  <span
+                                    className={`text-[9px] font-mono-tabular font-bold mt-0.5 ${
+                                      active ? 'text-white/95' : loadTextClass
+                                    }`}
+                                  >
+                                    {count}t
+                                  </span>
+                                  <span
+                                    className={`absolute bottom-0 inset-x-0 h-1 ${
+                                      active ? 'bg-white/80' : loadBarClass
+                                    }`}
+                                  />
+                                </>
+                              )}
                             </button>
                           );
                         })}
@@ -387,6 +528,44 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
               </div>
             )}
 
+            {showDayWorkload && hoveredWorkloadDate && (
+              <div className="px-3 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[11px] flex flex-wrap items-center justify-between gap-2">
+                {(() => {
+                  const load = workloadByDate.get(hoveredWorkloadDate);
+                  const dateLabel = `${getWeekdayLetter(hoveredWorkloadDate)} ${formatShortDate(hoveredWorkloadDate)}`;
+                  if (!load || load.total === 0) {
+                    return (
+                      <span className="text-[var(--text-muted)]">
+                        <strong className="text-[var(--text-primary)] font-mono-tabular">
+                          {dateLabel}
+                        </strong>{' '}
+                        · Open day (0 other tasks scheduled)
+                      </span>
+                    );
+                  }
+                  const previewNames = load.tasks
+                    .slice(0, 3)
+                    .map((t) => `${t.computed_wbs} ${t.name}`)
+                    .join(' · ');
+                  const extra = load.total > 3 ? ` +${load.total - 3} more` : '';
+                  return (
+                    <div className="min-w-0 flex-1">
+                      <span className="font-semibold font-mono-tabular text-[var(--text-primary)]">
+                        {dateLabel}:
+                      </span>{' '}
+                      <span className="font-semibold text-red-500 font-mono-tabular">
+                        {load.total} {load.total === 1 ? 'task' : 'tasks'}
+                      </span>{' '}
+                      <span className="text-[var(--text-muted)] truncate">
+                        ({load.active} active, {load.done} done) — {previewNames}
+                        {extra}
+                      </span>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
             {/* Extra / Custom Date Input */}
             <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border-hairline)]">
               <span className="text-[11px] text-[var(--text-muted)]">Custom date:</span>
@@ -405,25 +584,37 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                 <Plus className="w-3.5 h-3.5" />
                 Add Day
               </button>
+              {showDayWorkload && customDate && (
+                <span className="text-[11px] font-mono-tabular text-[var(--text-muted)]">
+                  {(() => {
+                    const c = workloadByDate.get(customDate)?.total || 0;
+                    return `${c} ${c === 1 ? 'task' : 'tasks'} already scheduled`;
+                  })()}
+                </span>
+              )}
             </div>
 
             {extraCustomDates.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="text-[11px] text-[var(--text-muted)]">Extra dates:</span>
-                {extraCustomDates.map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => toggleDate(d)}
-                    className="btn-alive px-2 py-0.5 rounded-lg bg-red-600 text-white text-[11px] font-mono-tabular inline-flex items-center gap-1"
-                    title="Click to remove"
-                  >
-                    <span>
-                      {getWeekdayLetter(d)} {formatShortDate(d)}
-                    </span>
-                    <X className="w-3 h-3" />
-                  </button>
-                ))}
+                {extraCustomDates.map((d) => {
+                  const extraLoad = workloadByDate.get(d)?.total || 0;
+                  return (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => toggleDate(d)}
+                      className="btn-alive px-2 py-0.5 rounded-lg bg-red-600 text-white text-[11px] font-mono-tabular inline-flex items-center gap-1"
+                      title="Click to remove"
+                    >
+                      <span>
+                        {getWeekdayLetter(d)} {formatShortDate(d)}
+                        {showDayWorkload ? ` (${extraLoad}t)` : ''}
+                      </span>
+                      <X className="w-3 h-3" />
+                    </button>
+                  );
+                })}
               </div>
             )}
 

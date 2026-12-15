@@ -1148,6 +1148,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
           defaultParentTaskId={editingTask.parent_task_id || null}
           groups={sortedGroups}
           weeks={weeks}
+          allTasks={allComputedTasks}
           subteamOptions={subteamOptions}
           seasonRoster={seasonRoster}
           currentUser={currentUser}
