@@ -6,7 +6,9 @@ import {
   CalendarCog,
   ChevronDown,
   ChevronRight,
+  Edit3,
   Plus,
+  StickyNote,
   Trash2,
   X,
 } from 'lucide-react';
@@ -31,7 +33,8 @@ import type {
   TaskGroup,
 } from '../types/taskcat';
 import { AvatarStack } from './AvatarChip';
-import { MemberProfilePopup } from './TaskPopups';
+import { TaskFormModal, type TaskFormPayload } from './TaskFormModal';
+import { MemberProfilePopup, TaskNotesPopup } from './TaskPopups';
 
 interface GanttChartTabProps {
   season: Season;
@@ -39,6 +42,8 @@ interface GanttChartTabProps {
   computedByGroup: Map<string, ComputedTask[]>;
   allComputedTasks: ComputedTask[];
   weeks: GanttWeek[];
+  subteamOptions: string[];
+  profiles: Profile[];
   profileMap: Map<string, Profile>;
   currentUser: Profile;
   onRefreshData: () => Promise<void>;
@@ -59,6 +64,8 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
   computedByGroup,
   allComputedTasks,
   weeks,
+  subteamOptions,
+  profiles,
   profileMap,
   currentUser,
   onRefreshData,
@@ -68,6 +75,8 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
     () => localStorage.getItem('taskcat_gantt_show_today') !== 'false',
   );
   const [selectedTask, setSelectedTask] = useState<ComputedTask | null>(null);
+  const [editingTask, setEditingTask] = useState<ComputedTask | null>(null);
+  const [notesTask, setNotesTask] = useState<ComputedTask | null>(null);
   const [selectedParticipant, setSelectedParticipant] = useState<ParticipantRef | null>(null);
 
   // Manage Weeks Modal
@@ -265,6 +274,96 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
     } finally {
       setSavingWeeks(false);
     }
+  };
+
+  const handleSaveEditedTask = async (payload: TaskFormPayload) => {
+    if (!editingTask) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    await supabase
+      .from('tasks')
+      .update({
+        group_id: payload.group_id,
+        wbs_number: payload.wbs_number,
+        name: payload.name,
+        notes: payload.notes,
+        managers: payload.managers,
+        assignees: payload.assignees,
+        start_date: payload.start_date,
+        end_date: payload.end_date,
+        status: payload.status,
+        progress_percent: payload.progress_percent,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', editingTask.id);
+
+    if (payload.group_id !== editingTask.group_id) {
+      const kidsMap = new Map<string, ComputedTask[]>();
+      for (const t of allComputedTasks) {
+        if (t.parent_task_id) {
+          const list = kidsMap.get(t.parent_task_id) || [];
+          list.push(t);
+          kidsMap.set(t.parent_task_id, list);
+        }
+      }
+      const descendantIds: string[] = [];
+      const stack = [editingTask.id];
+      while (stack.length > 0) {
+        const curr = stack.pop()!;
+        for (const ch of kidsMap.get(curr) || []) {
+          descendantIds.push(ch.id);
+          stack.push(ch.id);
+        }
+      }
+      if (descendantIds.length > 0) {
+        await supabase
+          .from('tasks')
+          .update({ group_id: payload.group_id })
+          .in('id', descendantIds);
+      }
+    }
+
+    await supabase.from('activity_logs').insert({
+      season_id: season.id,
+      task_id: editingTask.id,
+      user_id: currentUser.id,
+      actor_name: currentUser.display_name,
+      action_type: 'task_updated',
+      summary: `Updated ${editingTask.computed_wbs} "${payload.name}" (${
+        payload.status === 'done'
+          ? 'Done'
+          : payload.status === 'in_progress'
+          ? `${payload.progress_percent}%`
+          : 'Not Started'
+      })`,
+      details: {},
+    });
+
+    await onRefreshData();
+  };
+
+  const handleSaveNotes = async (notes: string) => {
+    if (!notesTask) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    await supabase
+      .from('tasks')
+      .update({ notes, updated_at: new Date().toISOString() })
+      .eq('id', notesTask.id);
+
+    await supabase.from('activity_logs').insert({
+      season_id: season.id,
+      task_id: notesTask.id,
+      user_id: currentUser.id,
+      actor_name: currentUser.display_name,
+      action_type: 'task_notes_updated',
+      summary: `Updated notes on ${notesTask.computed_wbs} "${notesTask.name}"`,
+      details: {},
+    });
+
+    await onRefreshData();
   };
 
   const totalTimelineWidth = Math.max(400, allDays.length * DAY_WIDTH);
@@ -487,11 +586,25 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                             <button
                               type="button"
                               onClick={() => setSelectedTask(t)}
-                              className="text-xs font-medium truncate hover:text-red-500 text-left"
+                              className="text-xs font-medium truncate hover:text-red-500 text-left min-w-0"
                               title={t.name}
                             >
                               {t.name}
                             </button>
+                            {Boolean(t.notes?.trim()) && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setNotesTask(t);
+                                }}
+                                className="btn-alive p-1 rounded-md hover:bg-[var(--bg-elevated)] text-amber-500 shrink-0"
+                                title="View or edit task notes"
+                                aria-label={`Open notes for ${t.name}`}
+                              >
+                                <StickyNote className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -552,19 +665,33 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 pb-4 border-b border-[var(--border-hairline)]">
-              <div>
+              <div className="min-w-0">
                 <div className="text-xs font-mono-tabular text-red-500 font-semibold">
                   WBS {selectedTask.computed_wbs}
                 </div>
                 <h3 className="text-lg font-bold mt-0.5">{selectedTask.name}</h3>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedTask(null)}
-                className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingTask(selectedTask);
+                    setSelectedTask(null);
+                  }}
+                  className="btn-alive px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Edit Task
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTask(null)}
+                  className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+                  aria-label="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="pt-4 space-y-4 text-xs">
@@ -597,7 +724,7 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
                       </p>
                     )}
                     {getTaskSubteams(selectedTask).length > 0 ? (
-                      <p className="font-semibold text-red-500">
+                      <p className="font-semibold text-[var(--text-primary)] dark:text-white">
                         {getTaskSubteams(selectedTask).join(' · ')}
                       </p>
                     ) : !isTaskAssignedToFullTeam(selectedTask) ? (
@@ -759,6 +886,30 @@ export const GanttChartTab: React.FC<GanttChartTabProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {editingTask && (
+        <TaskFormModal
+          mode="edit"
+          initialTask={editingTask}
+          defaultGroupId={editingTask.group_id}
+          defaultParentTaskId={editingTask.parent_task_id || null}
+          groups={sortedGroups}
+          weeks={weeks}
+          subteamOptions={subteamOptions}
+          currentUser={currentUser}
+          profiles={profiles}
+          onSave={handleSaveEditedTask}
+          onClose={() => setEditingTask(null)}
+        />
+      )}
+
+      {notesTask && (
+        <TaskNotesPopup
+          task={notesTask}
+          onSaveNotes={handleSaveNotes}
+          onClose={() => setNotesTask(null)}
+        />
       )}
 
       {selectedParticipant && (

@@ -1,16 +1,626 @@
-import React, { useState } from 'react';
-import { History, MessageSquare, StickyNote, X } from 'lucide-react';
-import { formatTaskDaysSummary, formatTimestamp } from '../lib/wbs';
+import React, { useMemo, useState } from 'react';
+import {
+  Calendar,
+  CheckCircle2,
+  History,
+  Layers,
+  Plus,
+  StickyNote,
+  Type,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  DEFAULT_SUBTEAMS,
+  getTaskMemberAssignees,
+  getTaskSubteams,
+  isTaskAssignedToFullTeam,
+  makeFullTeamParticipant,
+  makeSubteamParticipant,
+  normalizeSubteamList,
+} from '../lib/subteams';
+import {
+  addDays,
+  diffDays,
+  formatISODate,
+  formatShortDate,
+  formatTaskDaysSummary,
+  formatTaskDaysVerbose,
+  formatTimestamp,
+  getTaskScheduledDates,
+  getWeekdayLetter,
+  normalizeDateList,
+  parseISODate,
+} from '../lib/wbs';
 import type {
   ActivityLog,
   ComputedTask,
+  GanttWeek,
   ParticipantRef,
   Profile,
+  TaskStatus,
 } from '../types/taskcat';
 import { AvatarCircle } from './AvatarChip';
-import { TaskChatThread } from './TaskChatThread';
+import { ParticipantPicker } from './ParticipantPicker';
 
-/* 1. Task Notes Popup */
+/* 1. Quick Name Editor Popup */
+export const TaskNamePopup: React.FC<{
+  task: ComputedTask;
+  onSaveName: (name: string) => Promise<void>;
+  onClose: () => void;
+}> = ({ task, onSaveName, onClose }) => {
+  const [name, setName] = useState(task.name || '');
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = name.trim();
+    if (!clean) return;
+    setSaving(true);
+    try {
+      await onSaveName(clean);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md surface-card rounded-2xl p-6 animate-modal-pop"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
+          <div className="flex items-center gap-2 min-w-0">
+            <Type className="w-4 h-4 text-red-500 shrink-0" />
+            <h3 className="text-sm font-bold truncate">Edit Task Name · {task.computed_wbs}</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="btn-alive p-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="pt-4 space-y-4">
+          <input
+            type="text"
+            autoFocus
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Enter task name"
+            className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm focus:outline-none focus:border-red-500"
+          />
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-alive px-3.5 py-1.5 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving || !name.trim()}
+              className="btn-alive px-4 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold disabled:opacity-60"
+            >
+              {saving ? 'Saving...' : 'Save Name'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+/* 2. Quick Managers Editor Popup */
+export const TaskManagersPopup: React.FC<{
+  task: ComputedTask;
+  currentUser: Profile;
+  profiles: Profile[];
+  onSaveManagers: (managers: ParticipantRef[]) => Promise<void>;
+  onClose: () => void;
+}> = ({ task, currentUser, profiles, onSaveManagers, onClose }) => {
+  const [managers, setManagers] = useState<ParticipantRef[]>(task.managers || []);
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await onSaveManagers(managers);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md surface-card rounded-2xl p-6 animate-modal-pop max-h-[85vh] overflow-y-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
+          <div className="flex items-center gap-2 min-w-0">
+            <UserCheck className="w-4 h-4 text-red-500 shrink-0" />
+            <h3 className="text-sm font-bold truncate">
+              Managers · {task.computed_wbs} {task.name}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="btn-alive p-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="pt-4 space-y-4">
+          <ParticipantPicker
+            label="Task Manager(s)"
+            selected={managers}
+            currentUser={currentUser}
+            profiles={profiles}
+            onChange={setManagers}
+          />
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-alive px-3.5 py-1.5 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving}
+              className="btn-alive px-4 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold disabled:opacity-60"
+            >
+              {saving ? 'Saving...' : 'Save Managers'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* 3. Quick Assigned To Editor Popup */
+export const TaskAssigneesPopup: React.FC<{
+  task: ComputedTask;
+  subteamOptions?: string[];
+  currentUser: Profile;
+  profiles: Profile[];
+  onSaveAssignees: (assignees: ParticipantRef[]) => Promise<void>;
+  onClose: () => void;
+}> = ({
+  task,
+  subteamOptions = DEFAULT_SUBTEAMS,
+  currentUser,
+  profiles,
+  onSaveAssignees,
+  onClose,
+}) => {
+  const [assignFullTeam, setAssignFullTeam] = useState<boolean>(() =>
+    isTaskAssignedToFullTeam(task),
+  );
+  const [selectedSubteams, setSelectedSubteams] = useState<string[]>(() =>
+    getTaskSubteams(task),
+  );
+  const [members, setMembers] = useState<ParticipantRef[]>(() =>
+    getTaskMemberAssignees(task),
+  );
+  const [saving, setSaving] = useState(false);
+
+  const mergedSubteamChoices = useMemo(
+    () => normalizeSubteamList([...subteamOptions, ...selectedSubteams]),
+    [subteamOptions, selectedSubteams],
+  );
+
+  const toggleSubteam = (subteamName: string) => {
+    setSelectedSubteams((prev) =>
+      prev.includes(subteamName)
+        ? prev.filter((s) => s !== subteamName)
+        : [...prev, subteamName],
+    );
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const combined: ParticipantRef[] = [
+        ...(assignFullTeam ? [makeFullTeamParticipant()] : []),
+        ...selectedSubteams.map(makeSubteamParticipant),
+        ...members,
+      ];
+      await onSaveAssignees(combined);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg surface-card rounded-2xl p-6 animate-modal-pop max-h-[88vh] overflow-y-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
+          <div className="flex items-center gap-2 min-w-0">
+            <Users className="w-4 h-4 text-red-500 shrink-0" />
+            <h3 className="text-sm font-bold truncate">
+              Assigned To · {task.computed_wbs} {task.name}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="btn-alive p-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="pt-4 space-y-4">
+          <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-hairline)]">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-red-500" />
+                  Full Team (Everyone in Season)
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                  Includes every active member in this season.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignFullTeam((v) => !v)}
+                className={`btn-alive px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors shrink-0 ${
+                  assignFullTeam
+                    ? 'bg-red-600 text-white border-red-600'
+                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:border-red-500'
+                }`}
+              >
+                {assignFullTeam ? 'Assigned to Full Team' : 'Assign to Full Team'}
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-red-500" />
+                  Assign to Sub-Teams
+                </span>
+                <span className="text-[11px] font-mono-tabular text-[var(--text-muted)]">
+                  {selectedSubteams.length} selected
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {mergedSubteamChoices.map((st) => {
+                  const active = selectedSubteams.includes(st);
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => toggleSubteam(st)}
+                      className={`btn-alive px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors ${
+                        active
+                          ? 'bg-red-600 text-white border-red-600'
+                          : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:border-red-500'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <ParticipantPicker
+            label="Assigned Members"
+            selected={members}
+            currentUser={currentUser}
+            profiles={profiles}
+            onChange={setMembers}
+          />
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-alive px-3.5 py-1.5 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving}
+              className="btn-alive px-4 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold disabled:opacity-60"
+            >
+              {saving ? 'Saving...' : 'Save Assignees'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* 4. Quick Assigned Days Editor Popup */
+export const TaskDaysPopup: React.FC<{
+  task: ComputedTask;
+  weeks: GanttWeek[];
+  onSaveDays: (dates: string[]) => Promise<void>;
+  onClose: () => void;
+}> = ({ task, weeks, onSaveDays, onClose }) => {
+  const [selectedDates, setSelectedDates] = useState<string[]>(() =>
+    getTaskScheduledDates(task),
+  );
+  const [customDate, setCustomDate] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const sortedWeeks = useMemo(
+    () => [...weeks].sort((a, b) => a.sort_order - b.sort_order),
+    [weeks],
+  );
+
+  const weekRows = useMemo(() => {
+    return sortedWeeks.map((week) => {
+      const span = Math.max(1, Math.min(31, diffDays(week.start_date, week.end_date) + 1));
+      const startObj = parseISODate(week.start_date);
+      const days: { dateStr: string; letter: string; dayNum: number }[] = [];
+      for (let i = 0; i < span; i++) {
+        const d = addDays(startObj, i);
+        const dateStr = formatISODate(d);
+        days.push({
+          dateStr,
+          letter: getWeekdayLetter(dateStr),
+          dayNum: d.getDate(),
+        });
+      }
+      return { week, days };
+    });
+  }, [sortedWeeks]);
+
+  const weekDateSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const row of weekRows) {
+      for (const d of row.days) set.add(d.dateStr);
+    }
+    return set;
+  }, [weekRows]);
+
+  const selectedSet = useMemo(() => new Set(selectedDates), [selectedDates]);
+
+  const extraCustomDates = useMemo(
+    () => selectedDates.filter((d) => !weekDateSet.has(d)),
+    [selectedDates, weekDateSet],
+  );
+
+  const toggleDate = (dateStr: string) => {
+    setSelectedDates((prev) =>
+      prev.includes(dateStr)
+        ? prev.filter((d) => d !== dateStr)
+        : normalizeDateList([...prev, dateStr]),
+    );
+  };
+
+  const toggleWholeWeek = (weekDays: { dateStr: string }[]) => {
+    const allSelected = weekDays.every((d) => selectedSet.has(d.dateStr));
+    const weekStrs = weekDays.map((d) => d.dateStr);
+    if (allSelected) {
+      const removeSet = new Set(weekStrs);
+      setSelectedDates((prev) => prev.filter((d) => !removeSet.has(d)));
+    } else {
+      setSelectedDates((prev) => normalizeDateList([...prev, ...weekStrs]));
+    }
+  };
+
+  const addCustomDate = () => {
+    if (!customDate) return;
+    setSelectedDates((prev) => normalizeDateList([...prev, customDate]));
+    setCustomDate('');
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await onSaveDays(normalizeDateList(selectedDates));
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-2xl surface-card rounded-2xl p-6 animate-modal-pop max-h-[88vh] overflow-y-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
+          <div className="flex items-center gap-2 min-w-0">
+            <Calendar className="w-4 h-4 text-red-500 shrink-0" />
+            <h3 className="text-sm font-bold truncate">
+              Assigned Days · {task.computed_wbs} {task.name}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="btn-alive p-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="pt-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-mono-tabular text-[var(--text-muted)]">
+              {selectedDates.length} {selectedDates.length === 1 ? 'day' : 'days'} selected
+            </span>
+            {selectedDates.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedDates([])}
+                className="text-xs font-semibold text-red-500 hover:underline"
+              >
+                Clear all
+              </button>
+            )}
+          </div>
+
+          {weekRows.length > 0 && (
+            <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
+              {weekRows.map(({ week, days }) => {
+                const allSelected = days.every((d) => selectedSet.has(d.dateStr));
+                return (
+                  <div
+                    key={week.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]"
+                  >
+                    <div className="min-w-0 sm:w-40 shrink-0">
+                      <div className="text-xs font-semibold truncate">{week.label}</div>
+                      <div className="text-[10px] font-mono-tabular text-[var(--text-muted)]">
+                        {formatShortDate(week.start_date)} – {formatShortDate(week.end_date)}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 flex-wrap flex-1">
+                      {days.map((d) => {
+                        const active = selectedSet.has(d.dateStr);
+                        return (
+                          <button
+                            key={d.dateStr}
+                            type="button"
+                            onClick={() => toggleDate(d.dateStr)}
+                            title={`${d.letter} · ${formatShortDate(d.dateStr)} (${d.dateStr})`}
+                            className={`btn-alive w-8 h-9 rounded-lg border flex flex-col items-center justify-center leading-none transition-colors ${
+                              active
+                                ? 'bg-red-600 text-white border-red-600 shadow-sm'
+                                : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:border-red-500'
+                            }`}
+                          >
+                            <span className="text-[10px] font-bold">{d.letter}</span>
+                            <span className="text-[9px] font-mono-tabular opacity-80 mt-0.5">
+                              {d.dayNum}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleWholeWeek(days)}
+                      className={`btn-alive px-2 py-1 rounded-lg border text-[10px] font-semibold shrink-0 self-start sm:self-center ${
+                        allSelected
+                          ? 'bg-red-600/15 border-red-500 text-red-500'
+                          : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {allSelected ? 'None' : 'All'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-hairline)]">
+            <span className="text-[11px] text-[var(--text-muted)]">Custom date:</span>
+            <input
+              type="date"
+              value={customDate}
+              onChange={(e) => setCustomDate(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs font-mono-tabular focus:outline-none focus:border-red-500"
+            />
+            <button
+              type="button"
+              onClick={addCustomDate}
+              disabled={!customDate}
+              className="btn-alive px-2.5 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-red-500 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-45"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Day
+            </button>
+          </div>
+
+          {extraCustomDates.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-[11px] text-[var(--text-muted)]">Extra dates:</span>
+              {extraCustomDates.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => toggleDate(d)}
+                  className="btn-alive px-2 py-0.5 rounded-lg bg-red-600 text-white text-[11px] font-mono-tabular inline-flex items-center gap-1"
+                  title="Click to remove"
+                >
+                  <span>
+                    {getWeekdayLetter(d)} {formatShortDate(d)}
+                  </span>
+                  <X className="w-3 h-3" />
+                </button>
+              ))}
+            </div>
+          )}
+
+          <p className="text-[11px] text-[var(--text-muted)] font-mono-tabular">
+            {selectedDates.length > 0
+              ? formatTaskDaysVerbose(selectedDates)
+              : 'Select any individual days above.'}
+          </p>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-alive px-3.5 py-1.5 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving}
+              className="btn-alive px-4 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold disabled:opacity-60"
+            >
+              {saving ? 'Saving...' : 'Save Days'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* 5. Task Notes Popup */
 export const TaskNotesPopup: React.FC<{
   task: ComputedTask;
   onSaveNotes: (notes: string) => Promise<void>;
@@ -84,78 +694,173 @@ export const TaskNotesPopup: React.FC<{
   );
 };
 
-/* 2. Real-Time Task Chat Popup */
-export const TaskChatPopup: React.FC<{
+/* 6. Quick Status Editor Popup */
+export const TaskStatusPopup: React.FC<{
   task: ComputedTask;
-  currentUser: Profile;
-  profiles?: Profile[];
-  allSeasonTasks?: ComputedTask[];
-  onSelectParticipant?: (participant: ParticipantRef) => void;
-  onMessageSent?: () => void;
+  onSaveStatus: (status: TaskStatus, progressPercent: number) => Promise<void>;
   onClose: () => void;
-}> = ({
-  task,
-  currentUser,
-  profiles = [],
-  allSeasonTasks = [],
-  onSelectParticipant,
-  onMessageSent,
-  onClose,
-}) => {
+}> = ({ task, onSaveStatus, onClose }) => {
+  const [status, setStatus] = useState<TaskStatus>(task.status);
+  const [progress, setProgress] = useState<number>(
+    task.status === 'done'
+      ? 100
+      : task.status === 'in_progress'
+      ? Math.min(99, Math.max(1, task.progress_percent || 50))
+      : 0,
+  );
+  const [saving, setSaving] = useState(false);
+
+  const handleSelectStatus = (next: TaskStatus) => {
+    setStatus(next);
+    if (next === 'not_started') setProgress(0);
+    if (next === 'done') setProgress(100);
+    if (next === 'in_progress' && (progress <= 0 || progress >= 100)) setProgress(50);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const normalizedProgress =
+        status === 'done' ? 100 : status === 'not_started' ? 0 : Math.min(99, Math.max(1, progress));
+      await onSaveStatus(status, normalizedProgress);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg surface-card rounded-2xl flex flex-col h-[75vh] max-h-[600px] animate-modal-pop overflow-hidden"
+        className="w-full max-w-md surface-card rounded-2xl p-6 animate-modal-pop"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-hairline)]">
+        <div className="flex items-center justify-between pb-3 border-b border-[var(--border-hairline)]">
           <div className="flex items-center gap-2 min-w-0">
-            <MessageSquare className="w-4 h-4 text-red-500 shrink-0" />
-            <div className="min-w-0">
-              <h3 className="text-sm font-bold truncate">
-                {task.computed_wbs} {task.name}
-              </h3>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Live Task Discussion · Type @username to tag
-              </p>
-            </div>
+            <CheckCircle2 className="w-4 h-4 text-red-500 shrink-0" />
+            <h3 className="text-sm font-bold truncate">
+              Status · {task.computed_wbs} {task.name}
+            </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+            className="btn-alive p-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <TaskChatThread
-          task={task}
-          currentUser={currentUser}
-          profiles={profiles}
-          allSeasonTasks={allSeasonTasks}
-          onMessageSent={onMessageSent ? () => onMessageSent() : undefined}
-          onSelectCandidateProfile={
-            onSelectParticipant
-              ? (cand) =>
-                  onSelectParticipant({
-                    id: cand.id,
-                    name: cand.displayName,
-                    avatar_url: cand.avatarUrl,
-                    is_manual: Boolean(cand.isManual),
-                  })
-              : undefined
-          }
-        />
+        <form onSubmit={handleSubmit} className="pt-4 space-y-4">
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => handleSelectStatus('not_started')}
+              className={`btn-alive py-2.5 px-2 rounded-xl border text-xs font-semibold transition-colors ${
+                status === 'not_started'
+                  ? 'bg-red-600 text-white border-red-600'
+                  : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-red-500'
+              }`}
+            >
+              Not Started
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectStatus('in_progress')}
+              className={`btn-alive py-2.5 px-2 rounded-xl border text-xs font-semibold transition-colors ${
+                status === 'in_progress'
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-amber-500'
+              }`}
+            >
+              In Progress
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectStatus('done')}
+              className={`btn-alive py-2.5 px-2 rounded-xl border text-xs font-semibold transition-colors ${
+                status === 'done'
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-emerald-500'
+              }`}
+            >
+              Done
+            </button>
+          </div>
+
+          {status === 'in_progress' && (
+            <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                  Completion %
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {[25, 50, 75].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setProgress(preset)}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-mono-tabular font-semibold border transition-colors ${
+                        progress === preset
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-amber-500'
+                      }`}
+                    >
+                      {preset}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <input
+                  type="range"
+                  min={1}
+                  max={99}
+                  value={progress}
+                  onChange={(e) => setProgress(Number(e.target.value))}
+                  className="flex-1 accent-amber-600"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={99}
+                  value={progress}
+                  onChange={(e) =>
+                    setProgress(Math.min(99, Math.max(1, Number(e.target.value) || 1)))
+                  }
+                  className="w-16 px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs font-mono-tabular text-center"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-alive px-3.5 py-1.5 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="btn-alive px-4 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold disabled:opacity-60"
+            >
+              {saving ? 'Saving...' : 'Save Status'}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );
 };
 
-/* 3. Per-Task Activity Log Popup */
+/* 7. Per-Task Activity Log Popup */
 export const TaskActivityPopup: React.FC<{
   task: ComputedTask;
   logs: ActivityLog[];
@@ -215,7 +920,7 @@ export const TaskActivityPopup: React.FC<{
   );
 };
 
-/* 4. Full Member Profile Popup (triggered by clicking avatar circles) */
+/* 8. Full Member Profile Popup (triggered by clicking avatar circles) */
 export const MemberProfilePopup: React.FC<{
   participant: ParticipantRef;
   profileMap: Map<string, Profile>;

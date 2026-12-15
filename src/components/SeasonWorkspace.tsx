@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
+  CheckSquare,
   Edit3,
   GanttChartSquare,
   History,
@@ -26,8 +27,9 @@ import { ActivityLogTab } from './ActivityLogTab';
 import { GanttChartTab } from './GanttChartTab';
 import { OverviewTab } from './OverviewTab';
 import { TaskChartTab } from './TaskChartTab';
+import { TodoListTab } from './TodoListTab';
 
-export type SeasonTabId = 'overview' | 'tasks' | 'gantt' | 'activity';
+export type SeasonTabId = 'overview' | 'tasks' | 'gantt' | 'todo' | 'activity';
 
 interface SeasonWorkspaceProps {
   seasonId: string;
@@ -66,9 +68,6 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
   const [tasks, setTasks] = useState<Task[]>([]);
   const [weeks, setWeeks] = useState<GanttWeek[]>([]);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
-  const [chatCountByTaskId, setChatCountByTaskId] = useState<Map<string, number>>(
-    () => new Map(),
-  );
   const [loading, setLoading] = useState(true);
 
   const [showEditSeason, setShowEditSeason] = useState(false);
@@ -82,7 +81,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    const [sRes, gRes, tRes, wRes, lRes, cRes] = await Promise.all([
+    const [sRes, gRes, tRes, wRes, lRes] = await Promise.all([
       supabase.from('seasons').select('*').eq('id', seasonId).single(),
       supabase.from('task_groups').select('*').eq('season_id', seasonId).order('sort_order'),
       supabase.from('tasks').select('*').eq('season_id', seasonId).order('sort_order'),
@@ -93,7 +92,6 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
         .eq('season_id', seasonId)
         .order('created_at', { ascending: false })
         .limit(200),
-      supabase.from('task_chat_messages').select('task_id').eq('season_id', seasonId),
     ]);
 
     if (sRes.data) setSeason(sRes.data as Season);
@@ -101,13 +99,6 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
     if (tRes.data) setTasks(tRes.data as Task[]);
     if (wRes.data) setWeeks(wRes.data as GanttWeek[]);
     if (lRes.data) setLogs(lRes.data as ActivityLog[]);
-    if (cRes.data) {
-      const counts = new Map<string, number>();
-      for (const row of cRes.data as Array<{ task_id: string }>) {
-        counts.set(row.task_id, (counts.get(row.task_id) || 0) + 1);
-      }
-      setChatCountByTaskId(counts);
-    }
     setLoading(false);
   }, [seasonId]);
 
@@ -138,11 +129,6 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'activity_logs', filter: `season_id=eq.${seasonId}` },
-        () => loadSeasonBundle(),
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'task_chat_messages', filter: `season_id=eq.${seasonId}` },
         () => loadSeasonBundle(),
       )
       .subscribe();
@@ -270,6 +256,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
     { id: 'overview', label: 'Overview', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'tasks', label: 'Task Chart', icon: <ListTree className="w-4 h-4" /> },
     { id: 'gantt', label: 'Gantt Chart', icon: <GanttChartSquare className="w-4 h-4" /> },
+    { id: 'todo', label: 'To-Do List', icon: <CheckSquare className="w-4 h-4" /> },
     { id: 'activity', label: 'Activity Log', icon: <History className="w-4 h-4" /> },
   ];
 
@@ -351,12 +338,10 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
       {/* Tab Body */}
       {activeTab === 'overview' && (
         <OverviewTab
-          season={season}
           groups={groups}
           tasks={allComputedTasks}
           profiles={profiles}
           colorMode={colorMode}
-          onSeasonUpdated={setSeason}
         />
       )}
 
@@ -372,7 +357,6 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           profileMap={profileMap}
           currentUser={currentUser}
           activityLogs={logs}
-          chatCountByTaskId={chatCountByTaskId}
           onRefreshData={loadSeasonBundle}
         />
       )}
@@ -384,6 +368,20 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
           computedByGroup={computedByGroup}
           allComputedTasks={allComputedTasks}
           weeks={weeks}
+          subteamOptions={subteamOptions}
+          profiles={profiles}
+          profileMap={profileMap}
+          currentUser={currentUser}
+          onRefreshData={loadSeasonBundle}
+        />
+      )}
+
+      {activeTab === 'todo' && (
+        <TodoListTab
+          season={season}
+          groups={groups}
+          weeks={weeks}
+          allComputedTasks={allComputedTasks}
           profileMap={profileMap}
           currentUser={currentUser}
           onRefreshData={loadSeasonBundle}
@@ -511,7 +509,7 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
             <h3 className="text-base font-bold text-red-500">Delete Entire Season?</h3>
             <p className="text-xs text-[var(--text-secondary)] mt-2 leading-relaxed">
               This will permanently delete <strong>{season.name}</strong> along with all task
-              groups, tasks, task chat messages, and Gantt weeks. This cannot be undone.
+              groups, tasks, and Gantt weeks. This cannot be undone.
             </p>
             <div className="flex justify-end gap-2 mt-5">
               <button

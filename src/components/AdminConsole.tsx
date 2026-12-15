@@ -1005,8 +1005,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
                 {memberSubteamsDraft.length === 0 && (
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    Leaving all sub-teams unchecked removes all sub-team Inbox notifications for
-                    this member until they or an admin assigns one.
+                    Leaving all sub-teams unchecked removes all sub-team affiliations for this
+                    member until they or an admin assigns one.
                   </p>
                 )}
               </div>

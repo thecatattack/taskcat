@@ -1,29 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { Ban, Inbox, Moon, Shield, Sun } from 'lucide-react';
+import { Ban, Moon, Sun } from 'lucide-react';
 import { AdminConsole } from './components/AdminConsole';
 import { AuthScreen } from './components/AuthScreen';
 import { AvatarCircle } from './components/AvatarChip';
 import { HomeSeasons } from './components/HomeSeasons';
-import { InboxView } from './components/InboxView';
 import { PasskeyGate } from './components/PasskeyGate';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import { SeasonWorkspace, type SeasonTabId } from './components/SeasonWorkspace';
 import { TaskCatLogo } from './components/TaskCatLogo';
 import {
-  CHAT_READ_EVENT,
-  doesMessageMentionUser,
-  getChatReadState,
-  getTaskReadCutoff,
-  isMessageAfterCutoff,
-  type ChatReadState,
-} from './lib/mentions';
-import {
   DEFAULT_SUBTEAMS,
   cacheProfileSubteams,
-  doesTaskMatchUserSubteams,
   getProfileSubteams,
-  isTaskAssignedToFullTeam,
   normalizeSubteamList,
 } from './lib/subteams';
 import { getSupabaseClient } from './lib/supabase';
@@ -31,8 +20,6 @@ import type {
   ColorMode,
   Profile,
   Season,
-  Task,
-  TaskChatMessage,
   ThemePreset,
 } from './types/taskcat';
 
@@ -40,7 +27,6 @@ type RouteState =
   | { view: 'passkey' }
   | { view: 'auth' }
   | { view: 'home' }
-  | { view: 'inbox'; taskId?: string }
   | { view: 'season'; seasonId: string; tab: SeasonTabId }
   | { view: 'admin' };
 
@@ -51,10 +37,9 @@ function parseHashRoute(passkeyVerified: boolean, hasSession: boolean): RouteSta
   if (!passkeyVerified) return { view: 'passkey' };
   if (!hasSession) return { view: 'auth' };
   if (parts[0] === 'admin') return { view: 'admin' };
-  if (parts[0] === 'inbox') return { view: 'inbox', taskId: parts[1] };
   if (parts[0] === 'season' && parts[1]) {
     const tabCandidate = parts[2] as SeasonTabId | undefined;
-    const validTabs: SeasonTabId[] = ['overview', 'tasks', 'gantt', 'activity'];
+    const validTabs: SeasonTabId[] = ['overview', 'tasks', 'gantt', 'todo', 'activity'];
     return {
       view: 'season',
       seasonId: parts[1],
@@ -79,10 +64,6 @@ export default function App() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [seasons, setSeasons] = useState<Season[]>([]);
   const [loadingSeasons, setLoadingSeasons] = useState(false);
-
-  const [recentMessages, setRecentMessages] = useState<TaskChatMessage[]>([]);
-  const [allTasksMeta, setAllTasksMeta] = useState<Pick<Task, 'id' | 'managers' | 'assignees'>[]>([]);
-  const [chatReadState, setChatReadState] = useState<ChatReadState>({ tasks: {} });
 
   const [themePreset, setThemePreset] = useState<ThemePreset>(
     () => (localStorage.getItem('taskcat_theme_preset') as ThemePreset) || 'carbon-diamond',
@@ -164,22 +145,15 @@ export default function App() {
 
     setLoadingSeasons(true);
     try {
-      const [meRes, profRes, seasRes, msgRes, taskRes] = await Promise.all([
+      const [meRes, profRes, seasRes] = await Promise.all([
         supabase.from('profiles').select('*').eq('id', userId).single(),
         supabase.from('profiles').select('*').order('display_name'),
         supabase.from('seasons').select('*').order('created_at', { ascending: false }),
-        supabase
-          .from('task_chat_messages')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(300),
-        supabase.from('tasks').select('id, managers, assignees'),
       ]);
 
       if (meRes.data) {
         const me = meRes.data as Profile;
         setCurrentUser(me);
-        setChatReadState(getChatReadState(me.id));
         if (me.theme_preset) setThemePreset(me.theme_preset);
         if (me.color_mode) setColorMode(me.color_mode);
 
@@ -196,10 +170,6 @@ export default function App() {
       }
       if (profRes.data) setProfiles(profRes.data as Profile[]);
       if (seasRes.data) setSeasons(seasRes.data as Season[]);
-      if (msgRes.data) setRecentMessages(msgRes.data as TaskChatMessage[]);
-      if (taskRes.data) {
-        setAllTasksMeta(taskRes.data as Pick<Task, 'id' | 'managers' | 'assignees'>[]);
-      }
       await loadSubteams();
     } finally {
       setLoadingSeasons(false);
@@ -231,8 +201,6 @@ export default function App() {
         loadDirectoryAndSeasons(nextSession.user.id);
       } else {
         setCurrentUser(null);
-        setRecentMessages([]);
-        setAllTasksMeta([]);
       }
     });
 
@@ -241,36 +209,14 @@ export default function App() {
     };
   }, [loadDirectoryAndSeasons]);
 
-  // Global realtime listener for Inbox unread count & live @mention badges
+  // Global realtime listener for live profile & sub-team updates
   useEffect(() => {
     if (!currentUser || currentUser.is_banned) return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    const syncRead = () => setChatReadState(getChatReadState(currentUser.id));
-    syncRead();
-    window.addEventListener(CHAT_READ_EVENT, syncRead);
-
     const channel = supabase
-      .channel(`global-inbox-badge-${currentUser.id}`)
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'task_chat_messages' },
-        (payload) => {
-          const incoming = payload.new as TaskChatMessage;
-          setRecentMessages((prev) =>
-            prev.some((m) => m.id === incoming.id) ? prev : [incoming, ...prev],
-          );
-        },
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'tasks' },
-        async () => {
-          const { data } = await supabase.from('tasks').select('id, managers, assignees');
-          if (data) setAllTasksMeta(data as Pick<Task, 'id' | 'managers' | 'assignees'>[]);
-        },
-      )
+      .channel(`profiles-live-sync-${currentUser.id}`)
       .on(
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'profiles' },
@@ -288,7 +234,6 @@ export default function App() {
       .subscribe();
 
     return () => {
-      window.removeEventListener(CHAT_READ_EVENT, syncRead);
       supabase.removeChannel(channel);
     };
   }, [currentUser]);
@@ -301,34 +246,6 @@ export default function App() {
       ),
     [currentUser, session?.user?.user_metadata],
   );
-
-  const unreadInboxCount = useMemo(() => {
-    if (!currentUser) return 0;
-
-    const myTaskIds = new Set<string>();
-    for (const t of allTasksMeta) {
-      const assigned =
-        (t.managers || []).some((m) => m.id === currentUser.id) ||
-        (t.assignees || []).some((a) => a.id === currentUser.id) ||
-        isTaskAssignedToFullTeam(t) ||
-        doesTaskMatchUserSubteams(t, userSubteams);
-      if (assigned) myTaskIds.add(t.id);
-    }
-    for (const m of recentMessages) {
-      if (m.user_id === currentUser.id) myTaskIds.add(m.task_id);
-    }
-
-    let count = 0;
-    for (const m of recentMessages) {
-      if (m.user_id === currentUser.id) continue;
-      const cutoff = getTaskReadCutoff(chatReadState, m.task_id);
-      if (!isMessageAfterCutoff(m, cutoff)) continue;
-      if (doesMessageMentionUser(m.message, currentUser) || myTaskIds.has(m.task_id)) {
-        count += 1;
-      }
-    }
-    return count;
-  }, [currentUser, userSubteams, allTasksMeta, recentMessages, chatReadState]);
 
   const route = parseHashRoute(passkeyVerified, Boolean(session));
   void hashTick;
@@ -422,55 +339,47 @@ export default function App() {
   return (
     <div className={`min-h-screen flex flex-col ${bgPatternClass}`}>
       {/* Strict 3-Zone Top Bar */}
-      <header className="sticky top-0 z-40 h-16 px-4 sm:px-6 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/90 backdrop-blur-md flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-40 h-16 px-3 sm:px-6 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/90 backdrop-blur-md flex items-center justify-between gap-4 sm:gap-8">
         {/* Zone 1: Single-line Brand Wordmark */}
         <a
           href="#/home"
-          className="text-lg font-extrabold tracking-tight whitespace-nowrap shrink-0 flex items-center gap-2.5"
+          className="text-base sm:text-lg font-extrabold tracking-tight whitespace-nowrap shrink-0 flex items-center gap-2"
         >
-          <TaskCatLogo className="w-7 h-7 shrink-0" />
+          <TaskCatLogo className="w-6 h-6 sm:w-7 sm:h-7 shrink-0" />
           <span>TaskCat</span>
         </a>
 
-        {/* Zone 2: Concise single-line nav links */}
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[var(--text-secondary)]">
+        {/* Zone 2: Concise single-line nav links (visible on mobile & desktop so no bottom bar blocks content) */}
+        <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-[var(--text-secondary)]">
           {passkeyVerified && session && (
             <>
               <a
                 href="#/home"
-                className={`hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 ${
-                  route.view === 'home' ? 'text-[var(--text-primary)] font-semibold' : ''
+                className={`hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 py-1 ${
+                  route.view === 'home' || route.view === 'season'
+                    ? 'text-[var(--text-primary)] font-semibold underline decoration-red-500 decoration-2 underline-offset-8'
+                    : ''
                 }`}
               >
                 Seasons
               </a>
               <a
-                href="#/inbox"
-                className={`hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
-                  route.view === 'inbox' ? 'text-[var(--text-primary)] font-semibold' : ''
-                }`}
-              >
-                <span>Inbox</span>
-                {unreadInboxCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-md bg-red-600 text-white text-[10px] font-mono-tabular font-bold leading-none">
-                    {unreadInboxCount > 99 ? '99+' : unreadInboxCount}
-                  </span>
-                )}
-              </a>
-              <a
                 href="#/admin"
-                className={`hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 ${
-                  route.view === 'admin' ? 'text-[var(--text-primary)] font-semibold' : ''
+                className={`hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 py-1 ${
+                  route.view === 'admin'
+                    ? 'text-[var(--text-primary)] font-semibold underline decoration-red-500 decoration-2 underline-offset-8'
+                    : ''
                 }`}
               >
-                Admin Console
+                <span>Admin</span>
+                <span className="hidden sm:inline"> Console</span>
               </a>
             </>
           )}
         </nav>
 
         {/* Zone 3: Right Controls (Light/Dark + Profile) */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() =>
@@ -487,7 +396,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowProfileModal(true)}
-              className="btn-alive flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-red-500 whitespace-nowrap shrink-0"
+              className="btn-alive flex items-center gap-2 p-1 sm:pl-1.5 sm:pr-3 sm:py-1 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-red-500 whitespace-nowrap shrink-0"
+              aria-label="Open Profile Settings"
             >
               <AvatarCircle
                 participant={{
@@ -498,7 +408,7 @@ export default function App() {
                 }}
                 size="xs"
               />
-              <span className="text-xs font-semibold max-w-[120px] truncate">
+              <span className="hidden sm:inline text-xs font-semibold max-w-[120px] truncate">
                 {currentUser.display_name}
               </span>
             </button>
@@ -552,16 +462,6 @@ export default function App() {
             onRefreshProfiles={() => loadDirectoryAndSeasons(currentUser.id)}
             onRefreshSubteams={loadSubteams}
           />
-        ) : route.view === 'inbox' && currentUser ? (
-          <InboxView
-            currentUser={currentUser}
-            userSubteams={userSubteams}
-            profiles={profiles}
-            seasons={seasons}
-            initialTaskId={route.taskId || null}
-            onOpenSeasonTasks={(seasonId) => navigateHash(`/season/${seasonId}/tasks`)}
-            onBackSeasons={() => navigateHash('/home')}
-          />
         ) : route.view === 'season' && currentUser ? (
           <SeasonWorkspace
             seasonId={route.seasonId}
@@ -591,28 +491,6 @@ export default function App() {
         ) : (
           <div className="flex items-center justify-center py-24 text-xs text-[var(--text-muted)]">
             Loading your Team #451 profile...
-          </div>
-        )}
-
-        {/* Mobile Quick Nav Bar (only when signed in, compact <= 15% height) */}
-        {passkeyVerified && session && currentUser && !currentUser.is_banned && (
-          <div className="md:hidden fixed bottom-3 inset-x-4 z-40 surface-card rounded-2xl px-4 py-2 flex items-center justify-around shadow-lg">
-            <a href="#/home" className="text-xs font-semibold py-1">
-              Seasons
-            </a>
-            <a href="#/inbox" className="text-xs font-semibold py-1 inline-flex items-center gap-1">
-              <Inbox className="w-3.5 h-3.5 text-red-500" />
-              <span>Inbox</span>
-              {unreadInboxCount > 0 && (
-                <span className="px-1.5 py-0.5 rounded-md bg-red-600 text-white text-[10px] font-mono-tabular font-bold leading-none">
-                  {unreadInboxCount > 99 ? '99+' : unreadInboxCount}
-                </span>
-              )}
-            </a>
-            <a href="#/admin" className="text-xs font-semibold py-1 inline-flex items-center gap-1">
-              <Shield className="w-3.5 h-3.5 text-red-500" />
-              Admin
-            </a>
           </div>
         )}
       </main>
@@ -648,7 +526,7 @@ export default function App() {
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)] mt-1">
                   {userSubteams.length === 0
-                    ? 'Pick the sub-teams you belong to so tasks assigned to your sub-team send notifications to your Inbox. You can edit these anytime in Profile Settings.'
+                    ? 'Pick the sub-teams you belong to on Team #451. You can edit these anytime in Profile Settings.'
                     : 'Confirm or update your display name (First Name + Last Initial is recommended):'}
                 </p>
               </div>

@@ -86,7 +86,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     setStatusError('');
     setSubteamSavedMsg('');
     if (selectedSubteams.length === 0) {
-      setStatusError('Select at least one sub-team so you stay connected in Inbox.');
+      setStatusError('Select at least one sub-team for your account.');
       return;
     }
     setSavingSubteams(true);
@@ -190,7 +190,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               </span>
             </div>
             <p className="text-[11px] text-[var(--text-muted)]">
-              You receive Inbox notifications for tasks assigned to your sub-teams.
+              Choose the Team #451 sub-teams you are affiliated with.
             </p>
             <div className="flex flex-wrap gap-1.5">
               {subteamOptions.map((st) => {

@@ -2,10 +2,10 @@ import React, { useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  Copy,
   Edit3,
   GripVertical,
   History,
-  MessageSquare,
   Plus,
   StickyNote,
   Trash2,
@@ -18,10 +18,12 @@ import {
 } from '../lib/subteams';
 import { getSupabaseClient } from '../lib/supabase';
 import {
+  encodeScheduledDates,
   formatTaskDaysSummary,
   formatTaskDaysVerbose,
   getTaskScheduledDates,
   getVisibleTasksInGroup,
+  normalizeDateList,
 } from '../lib/wbs';
 import type {
   ActivityLog,
@@ -32,14 +34,18 @@ import type {
   Profile,
   Season,
   TaskGroup,
+  TaskStatus,
 } from '../types/taskcat';
 import { AvatarStack } from './AvatarChip';
 import { TaskFormModal, type TaskFormPayload } from './TaskFormModal';
 import {
-  MemberProfilePopup,
   TaskActivityPopup,
-  TaskChatPopup,
+  TaskAssigneesPopup,
+  TaskDaysPopup,
+  TaskManagersPopup,
+  TaskNamePopup,
   TaskNotesPopup,
+  TaskStatusPopup,
 } from './TaskPopups';
 
 interface TaskChartTabProps {
@@ -53,7 +59,6 @@ interface TaskChartTabProps {
   profileMap: Map<string, Profile>;
   currentUser: Profile;
   activityLogs: ActivityLog[];
-  chatCountByTaskId?: Map<string, number>;
   onRefreshData: () => Promise<void>;
 }
 
@@ -70,11 +75,16 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   profileMap,
   currentUser,
   activityLogs,
-  chatCountByTaskId,
   onRefreshData,
 }) => {
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
   const [draggedGroupId, setDraggedGroupId] = useState<string | null>(null);
+  const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
+  const [taskDropTarget, setTaskDropTarget] = useState<{
+    taskId: string;
+    position: 'above' | 'below';
+  } | null>(null);
+  const [duplicatingTaskId, setDuplicatingTaskId] = useState<string | null>(null);
 
   // Group Modal state
   const [groupModal, setGroupModal] = useState<{ mode: 'create' | 'edit'; group?: TaskGroup } | null>(null);
@@ -91,10 +101,17 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
   } | null>(null);
 
   // Popups
+  const [nameTask, setNameTask] = useState<ComputedTask | null>(null);
+  const [managersTask, setManagersTask] = useState<ComputedTask | null>(null);
+  const [assigneesTask, setAssigneesTask] = useState<ComputedTask | null>(null);
+  const [daysTask, setDaysTask] = useState<ComputedTask | null>(null);
   const [notesTask, setNotesTask] = useState<ComputedTask | null>(null);
-  const [chatTask, setChatTask] = useState<ComputedTask | null>(null);
+  const [statusTask, setStatusTask] = useState<ComputedTask | null>(null);
   const [activityTask, setActivityTask] = useState<ComputedTask | null>(null);
-  const [selectedParticipant, setSelectedParticipant] = useState<ParticipantRef | null>(null);
+
+  const draggedTask = draggedTaskId
+    ? allComputedTasks.find((t) => t.id === draggedTaskId) || null
+    : null;
 
   const visibleCols = new Set<ColumnKey>(
     season.visible_columns?.length
@@ -208,7 +225,173 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
     await onRefreshData();
   };
 
-  /* Task CRUD */
+  /* Task Drag-and-Drop Reorder (updates sort_order & recomputes WBS) */
+  const collectDescendantIds = (rootId: string): string[] => {
+    const kidsMap = new Map<string, ComputedTask[]>();
+    for (const t of allComputedTasks) {
+      if (t.parent_task_id) {
+        const list = kidsMap.get(t.parent_task_id) || [];
+        list.push(t);
+        kidsMap.set(t.parent_task_id, list);
+      }
+    }
+    const ids: string[] = [];
+    const stack = [rootId];
+    while (stack.length > 0) {
+      const curr = stack.pop()!;
+      const children = kidsMap.get(curr) || [];
+      for (const ch of children) {
+        ids.push(ch.id);
+        stack.push(ch.id);
+      }
+    }
+    return ids;
+  };
+
+  const canDropTaskOn = (source: ComputedTask | null, target: ComputedTask): boolean => {
+    if (!source || source.id === target.id) return false;
+    const sourceParent = source.parent_task_id || null;
+    const targetParent = target.parent_task_id || null;
+    // Subtasks cannot be dragged out of their parent task
+    if (sourceParent !== null) {
+      return source.group_id === target.group_id && sourceParent === targetParent;
+    }
+    // Top-level tasks reorder only with other top-level tasks
+    return targetParent === null;
+  };
+
+  const handleTaskDrop = async (targetTask: ComputedTask, position: 'above' | 'below') => {
+    const sourceId = draggedTaskId;
+    setDraggedTaskId(null);
+    setTaskDropTarget(null);
+    if (!sourceId || sourceId === targetTask.id) return;
+
+    const sourceTask = allComputedTasks.find((t) => t.id === sourceId);
+    if (!sourceTask || !canDropTaskOn(sourceTask, targetTask)) return;
+
+    // Prevent dropping a parent task into one of its own descendants
+    const descendantIds = collectDescendantIds(sourceTask.id);
+    if (descendantIds.includes(targetTask.id)) return;
+
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    const targetGroupId = targetTask.group_id;
+    const targetParentId = targetTask.parent_task_id || null;
+    const sourceGroupId = sourceTask.group_id;
+    const sourceParentId = sourceTask.parent_task_id || null;
+
+    // Destination sibling list sorted in current WBS order (excluding moved task)
+    const destSiblings = (computedByGroup.get(targetGroupId) || []).filter(
+      (t) => (t.parent_task_id || null) === targetParentId && t.id !== sourceTask.id,
+    );
+    const targetIdx = destSiblings.findIndex((t) => t.id === targetTask.id);
+    if (targetIdx < 0) return;
+
+    const insertIdx = position === 'above' ? targetIdx : targetIdx + 1;
+    const reorderedDest = [...destSiblings];
+    reorderedDest.splice(insertIdx, 0, sourceTask);
+
+    const updates: PromiseLike<unknown>[] = [];
+
+    reorderedDest.forEach((item, idx) => {
+      if (item.id === sourceTask.id) {
+        updates.push(
+          supabase
+            .from('tasks')
+            .update({
+              group_id: targetGroupId,
+              parent_task_id: targetParentId,
+              sort_order: idx,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', item.id),
+        );
+      } else if (item.sort_order !== idx) {
+        updates.push(supabase.from('tasks').update({ sort_order: idx }).eq('id', item.id));
+      }
+    });
+
+    // If moved across groups, also move all descendants into the new group
+    if (sourceGroupId !== targetGroupId && descendantIds.length > 0) {
+      updates.push(
+        supabase
+          .from('tasks')
+          .update({ group_id: targetGroupId })
+          .in('id', descendantIds),
+      );
+    }
+
+    // Re-pack old sibling list if moved to a different parent or group
+    if (sourceGroupId !== targetGroupId || sourceParentId !== targetParentId) {
+      const oldSiblings = (computedByGroup.get(sourceGroupId) || []).filter(
+        (t) => (t.parent_task_id || null) === sourceParentId && t.id !== sourceTask.id,
+      );
+      oldSiblings.forEach((item, idx) => {
+        if (item.sort_order !== idx) {
+          updates.push(supabase.from('tasks').update({ sort_order: idx }).eq('id', item.id));
+        }
+      });
+    }
+
+    await Promise.all(updates);
+    await logAction(
+      'tasks_reordered',
+      `Moved "${sourceTask.name}" (was ${sourceTask.computed_wbs})`,
+      sourceTask.id,
+    );
+    await onRefreshData();
+  };
+
+  const handleTaskDropIntoEmptyGroup = async (targetGroupId: string) => {
+    const sourceId = draggedTaskId;
+    setDraggedTaskId(null);
+    setTaskDropTarget(null);
+    if (!sourceId) return;
+
+    const sourceTask = allComputedTasks.find((t) => t.id === sourceId);
+    // Subtasks cannot be moved out of their parent task into another group
+    if (!sourceTask || sourceTask.parent_task_id || sourceTask.group_id === targetGroupId) return;
+
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    const descendantIds = collectDescendantIds(sourceTask.id);
+    const updates: PromiseLike<unknown>[] = [
+      supabase
+        .from('tasks')
+        .update({
+          group_id: targetGroupId,
+          parent_task_id: null,
+          sort_order: 0,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', sourceTask.id),
+    ];
+
+    if (descendantIds.length > 0) {
+      updates.push(
+        supabase.from('tasks').update({ group_id: targetGroupId }).in('id', descendantIds),
+      );
+    }
+
+    const oldSiblings = (computedByGroup.get(sourceTask.group_id) || []).filter(
+      (t) =>
+        (t.parent_task_id || null) === (sourceTask.parent_task_id || null) &&
+        t.id !== sourceTask.id,
+    );
+    oldSiblings.forEach((item, idx) => {
+      if (item.sort_order !== idx) {
+        updates.push(supabase.from('tasks').update({ sort_order: idx }).eq('id', item.id));
+      }
+    });
+
+    await Promise.all(updates);
+    await logAction('tasks_reordered', `Moved "${sourceTask.name}" to another group`, sourceTask.id);
+    await onRefreshData();
+  };
+
+  /* Task CRUD & Duplicate */
   const handleSaveTask = async (payload: TaskFormPayload) => {
     const supabase = getSupabaseClient();
     if (!supabase || !taskModal) return;
@@ -280,6 +463,152 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
     await onRefreshData();
   };
 
+  const handleDuplicateTask = async (task: ComputedTask) => {
+    if (duplicatingTaskId) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    setDuplicatingTaskId(task.id);
+    try {
+      const groupTasks = computedByGroup.get(task.group_id) || [];
+      const siblings = groupTasks.filter(
+        (t) => (t.parent_task_id || null) === (task.parent_task_id || null),
+      );
+      const srcIndex = siblings.findIndex((s) => s.id === task.id);
+      const insertOrder = srcIndex >= 0 ? srcIndex + 1 : siblings.length;
+
+      // Shift siblings after the source task down by 1 so the copy sits immediately below
+      const shiftUpdates = siblings
+        .slice(insertOrder)
+        .map((sib, offset) =>
+          supabase
+            .from('tasks')
+            .update({ sort_order: insertOrder + 1 + offset })
+            .eq('id', sib.id),
+        );
+      if (shiftUpdates.length > 0) {
+        await Promise.all(shiftUpdates);
+      }
+
+      const cloneSubtree = async (
+        src: ComputedTask,
+        parentTaskId: string | null,
+        sortOrder: number,
+        isRootClone: boolean,
+      ): Promise<string | null> => {
+        const { data: created } = await supabase
+          .from('tasks')
+          .insert({
+            season_id: season.id,
+            group_id: src.group_id,
+            parent_task_id: parentTaskId,
+            wbs_number: src.wbs_number,
+            name: isRootClone ? `${src.name} (Copy)` : src.name,
+            notes: src.notes,
+            managers: src.managers || [],
+            assignees: src.assignees || [],
+            start_date: src.start_date,
+            end_date: src.end_date,
+            status: src.status,
+            progress_percent: src.progress_percent,
+            sort_order: sortOrder,
+            created_by: currentUser.id,
+          })
+          .select('id')
+          .single();
+
+        const newId = created?.id || null;
+        if (newId) {
+          const children = groupTasks.filter((t) => t.parent_task_id === src.id);
+          for (let i = 0; i < children.length; i++) {
+            await cloneSubtree(children[i], newId, i, false);
+          }
+        }
+        return newId;
+      };
+
+      const newRootId = await cloneSubtree(task, task.parent_task_id || null, insertOrder, true);
+      await logAction(
+        'task_duplicated',
+        `Duplicated ${task.computed_wbs} "${task.name}"`,
+        newRootId,
+      );
+      await onRefreshData();
+    } finally {
+      setDuplicatingTaskId(null);
+    }
+  };
+
+  const handleSaveName = async (nextName: string) => {
+    if (!nameTask) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    await supabase
+      .from('tasks')
+      .update({ name: nextName, updated_at: new Date().toISOString() })
+      .eq('id', nameTask.id);
+    await logAction(
+      'task_updated',
+      `Renamed ${nameTask.computed_wbs} "${nameTask.name}" to "${nextName}"`,
+      nameTask.id,
+    );
+    await onRefreshData();
+  };
+
+  const handleSaveManagers = async (nextManagers: ParticipantRef[]) => {
+    if (!managersTask) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    await supabase
+      .from('tasks')
+      .update({ managers: nextManagers, updated_at: new Date().toISOString() })
+      .eq('id', managersTask.id);
+    await logAction(
+      'task_updated',
+      `Updated managers on ${managersTask.computed_wbs} "${managersTask.name}"`,
+      managersTask.id,
+    );
+    await onRefreshData();
+  };
+
+  const handleSaveAssignees = async (nextAssignees: ParticipantRef[]) => {
+    if (!assigneesTask) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    await supabase
+      .from('tasks')
+      .update({ assignees: nextAssignees, updated_at: new Date().toISOString() })
+      .eq('id', assigneesTask.id);
+    await logAction(
+      'task_updated',
+      `Updated assignees on ${assigneesTask.computed_wbs} "${assigneesTask.name}"`,
+      assigneesTask.id,
+    );
+    await onRefreshData();
+  };
+
+  const handleSaveDays = async (dates: string[]) => {
+    if (!daysTask) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    const sortedDates = normalizeDateList(dates);
+    await supabase
+      .from('tasks')
+      .update({
+        wbs_number: encodeScheduledDates(sortedDates),
+        start_date: sortedDates[0] || null,
+        end_date: sortedDates[sortedDates.length - 1] || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', daysTask.id);
+    await logAction(
+      'task_updated',
+      `Updated assigned days on ${daysTask.computed_wbs} "${daysTask.name}"`,
+      daysTask.id,
+    );
+    await onRefreshData();
+  };
+
   const handleSaveNotes = async (notes: string) => {
     if (!notesTask) return;
     const supabase = getSupabaseClient();
@@ -288,7 +617,39 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
       .from('tasks')
       .update({ notes, updated_at: new Date().toISOString() })
       .eq('id', notesTask.id);
-    await logAction('task_notes_updated', `Updated notes on ${notesTask.computed_wbs} ${notesTask.name}`, notesTask.id);
+    await logAction(
+      'task_notes_updated',
+      `Updated notes on ${notesTask.computed_wbs} ${notesTask.name}`,
+      notesTask.id,
+    );
+    await onRefreshData();
+  };
+
+  const handleSaveQuickStatus = async (status: TaskStatus, progressPercent: number) => {
+    if (!statusTask) return;
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    await supabase
+      .from('tasks')
+      .update({
+        status,
+        progress_percent: progressPercent,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', statusTask.id);
+
+    const statusLabel =
+      status === 'done'
+        ? 'Done (100%)'
+        : status === 'in_progress'
+        ? `In Progress (${progressPercent}%)`
+        : 'Not Started';
+
+    await logAction(
+      'task_status_updated',
+      `Updated status on ${statusTask.computed_wbs} "${statusTask.name}" to ${statusLabel}`,
+      statusTask.id,
+    );
     await onRefreshData();
   };
 
@@ -306,7 +667,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
         <div>
           <h2 className="text-lg font-bold">Task Breakdown & Groups</h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Drag task groups to reorder WBS numbering · Expand or collapse nested sub-tasks anytime.
+            Drag task groups or tasks to reorder WBS numbering · Click any task field to quick-edit.
           </p>
         </div>
         <button
@@ -344,16 +705,26 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
             return (
               <div
                 key={group.id}
-                draggable
-                onDragStart={() => setDraggedGroupId(group.id)}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={() => handleGroupDrop(group.id)}
+                onDragOver={(e) => {
+                  if (draggedGroupId) e.preventDefault();
+                }}
+                onDrop={() => {
+                  if (draggedGroupId) handleGroupDrop(group.id);
+                }}
                 className={`surface-card rounded-2xl overflow-hidden transition-opacity ${
                   draggedGroupId === group.id ? 'opacity-60' : ''
                 }`}
               >
-                {/* Group Header */}
-                <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-elevated)]/65 border-b border-[var(--border-hairline)]">
+                {/* Group Header (Draggable for group reorder) */}
+                <div
+                  draggable
+                  onDragStart={(e) => {
+                    e.stopPropagation();
+                    setDraggedGroupId(group.id);
+                  }}
+                  onDragEnd={() => setDraggedGroupId(null)}
+                  className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-elevated)]/65 border-b border-[var(--border-hairline)]"
+                >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span
                       className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -406,14 +777,31 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
 
                 {/* Group Table */}
                 {visibleTasks.length === 0 ? (
-                  <div className="px-4 py-6 text-center text-xs text-[var(--text-muted)]">
-                    No tasks in {group.name} yet. Click “Add Task” to create one.
+                  <div
+                    onDragOver={(e) => {
+                      if (draggedTask && !draggedTask.parent_task_id) e.preventDefault();
+                    }}
+                    onDrop={(e) => {
+                      if (!draggedTask || draggedTask.parent_task_id) return;
+                      e.stopPropagation();
+                      handleTaskDropIntoEmptyGroup(group.id);
+                    }}
+                    className={`px-4 py-6 text-center text-xs text-[var(--text-muted)] transition-colors ${
+                      draggedTask && !draggedTask.parent_task_id
+                        ? 'bg-red-500/5 border-t border-dashed border-red-500/40'
+                        : ''
+                    }`}
+                  >
+                    {draggedTask && !draggedTask.parent_task_id
+                      ? `Drop task here to move it into ${group.name}.`
+                      : `No tasks in ${group.name} yet. Click “Add Task” to create one.`}
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse min-w-[820px]">
                       <thead>
                         <tr className="border-b border-[var(--border-hairline)] text-[11px] font-semibold text-[var(--text-muted)]">
+                          <th className="py-2.5 pl-3 pr-1 w-7" aria-label="Reorder" />
                           {visibleCols.has('wbs') && <th className="py-2.5 px-3 w-20">WBS</th>}
                           {visibleCols.has('name') && <th className="py-2.5 px-3">Task Name</th>}
                           {visibleCols.has('managers') && <th className="py-2.5 px-3">Managers</th>}
@@ -428,11 +816,71 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                       <tbody className="divide-y divide-[var(--border-hairline)] text-xs">
                         {visibleTasks.map((task) => {
                           const isCollapsed = collapsedIds.has(task.id);
+                          const isDragging = draggedTaskId === task.id;
+                          const isDropAbove =
+                            taskDropTarget?.taskId === task.id &&
+                            taskDropTarget.position === 'above';
+                          const isDropBelow =
+                            taskDropTarget?.taskId === task.id &&
+                            taskDropTarget.position === 'below';
+
                           return (
                             <tr
                               key={task.id}
-                              className="hover:bg-[var(--bg-elevated)]/45 transition-colors"
+                              draggable
+                              onDragStart={(e) => {
+                                e.stopPropagation();
+                                setDraggedGroupId(null);
+                                setDraggedTaskId(task.id);
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', task.id);
+                              }}
+                              onDragOver={(e) => {
+                                if (!canDropTaskOn(draggedTask, task)) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const position =
+                                  e.clientY < rect.top + rect.height / 2 ? 'above' : 'below';
+                                if (
+                                  taskDropTarget?.taskId !== task.id ||
+                                  taskDropTarget.position !== position
+                                ) {
+                                  setTaskDropTarget({ taskId: task.id, position });
+                                }
+                              }}
+                              onDrop={(e) => {
+                                if (!canDropTaskOn(draggedTask, task)) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const position =
+                                  e.clientY < rect.top + rect.height / 2 ? 'above' : 'below';
+                                handleTaskDrop(task, position);
+                              }}
+                              onDragEnd={() => {
+                                setDraggedTaskId(null);
+                                setTaskDropTarget(null);
+                              }}
+                              className={`group/row hover:bg-[var(--bg-elevated)]/45 transition-colors ${
+                                isDragging ? 'opacity-45' : ''
+                              } ${isDropAbove ? 'border-t-2 border-t-red-500' : ''} ${
+                                isDropBelow ? 'border-b-2 border-b-red-500' : ''
+                              }`}
                             >
+                              <td className="py-2.5 pl-3 pr-1 w-7">
+                                <span
+                                  className="cursor-grab active:cursor-grabbing text-[var(--text-muted)]/60 group-hover/row:text-[var(--text-primary)] inline-flex items-center"
+                                  title={
+                                    task.parent_task_id
+                                      ? 'Drag sub-task to reorder within its parent task'
+                                      : 'Drag task to reorder WBS'
+                                  }
+                                >
+                                  <GripVertical className="w-3.5 h-3.5" />
+                                </span>
+                              </td>
+
                               {visibleCols.has('wbs') && (
                                 <td className="py-2.5 px-3 font-mono-tabular text-[var(--text-muted)]">
                                   {task.computed_wbs}
@@ -448,7 +896,10 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                     {task.has_children ? (
                                       <button
                                         type="button"
-                                        onClick={() => toggleCollapse(task.id)}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          toggleCollapse(task.id);
+                                        }}
                                         className="p-0.5 rounded hover:bg-[var(--bg-elevated)] text-[var(--text-muted)]"
                                         title={isCollapsed ? 'Expand sub-tasks' : 'Collapse sub-tasks'}
                                       >
@@ -461,74 +912,98 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                     ) : (
                                       <span className="w-4 inline-block shrink-0" />
                                     )}
-                                    <span className="font-medium text-[var(--text-primary)]">
+                                    <button
+                                      type="button"
+                                      onClick={() => setNameTask(task)}
+                                      title="Click to edit task name"
+                                      className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] text-left cursor-pointer transition-colors"
+                                    >
                                       {task.name}
-                                    </span>
+                                    </button>
                                   </div>
                                 </td>
                               )}
 
                               {visibleCols.has('managers') && (
                                 <td className="py-2.5 px-3">
-                                  <AvatarStack
-                                    participants={task.managers || []}
-                                    profileMap={profileMap}
-                                    onSelectParticipant={setSelectedParticipant}
-                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setManagersTask(task)}
+                                    title="Click to edit managers"
+                                    className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-left cursor-pointer transition-colors"
+                                  >
+                                    <AvatarStack
+                                      participants={task.managers || []}
+                                      profileMap={profileMap}
+                                    />
+                                  </button>
                                 </td>
                               )}
 
                               {visibleCols.has('assignees') && (
                                 <td className="py-2.5 px-3">
-                                  {(() => {
-                                    const fullTeam = isTaskAssignedToFullTeam(task);
-                                    const subteams = getTaskSubteams(task);
-                                    const members = getTaskMemberAssignees(task);
-                                    if (!fullTeam && subteams.length === 0 && members.length === 0) {
+                                  <button
+                                    type="button"
+                                    onClick={() => setAssigneesTask(task)}
+                                    title="Click to edit assigned team, sub-teams, or members"
+                                    className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-left cursor-pointer transition-colors"
+                                  >
+                                    {(() => {
+                                      const fullTeam = isTaskAssignedToFullTeam(task);
+                                      const subteams = getTaskSubteams(task);
+                                      const members = getTaskMemberAssignees(task);
+                                      if (!fullTeam && subteams.length === 0 && members.length === 0) {
+                                        return (
+                                          <span className="text-xs text-[var(--text-muted)]">
+                                            Unassigned
+                                          </span>
+                                        );
+                                      }
                                       return (
-                                        <span className="text-xs text-[var(--text-muted)]">
-                                          Unassigned
-                                        </span>
+                                        <div className="flex flex-col gap-1">
+                                          {fullTeam && (
+                                            <span className="text-[11px] font-bold text-[var(--text-primary)]">
+                                              Full Team
+                                            </span>
+                                          )}
+                                          {subteams.length > 0 && (
+                                            <span className="text-[11px] font-semibold text-[var(--text-primary)] dark:text-white">
+                                              {subteams.join(' · ')}
+                                            </span>
+                                          )}
+                                          {members.length > 0 && (
+                                            <AvatarStack
+                                              participants={members}
+                                              profileMap={profileMap}
+                                            />
+                                          )}
+                                        </div>
                                       );
-                                    }
-                                    return (
-                                      <div className="flex flex-col gap-1">
-                                        {fullTeam && (
-                                          <span className="text-[11px] font-bold text-[var(--text-primary)]">
-                                            Full Team
-                                          </span>
-                                        )}
-                                        {subteams.length > 0 && (
-                                          <span className="text-[11px] font-semibold text-red-500">
-                                            {subteams.join(' · ')}
-                                          </span>
-                                        )}
-                                        {members.length > 0 && (
-                                          <AvatarStack
-                                            participants={members}
-                                            profileMap={profileMap}
-                                            onSelectParticipant={setSelectedParticipant}
-                                          />
-                                        )}
-                                      </div>
-                                    );
-                                  })()}
+                                    })()}
+                                  </button>
                                 </td>
                               )}
 
                               {(visibleCols.has('start_date') || visibleCols.has('end_date')) && (
-                                <td
-                                  className="py-2.5 px-3 font-mono-tabular text-[var(--text-secondary)] whitespace-nowrap"
-                                  title={formatTaskDaysVerbose(getTaskScheduledDates(task))}
-                                >
-                                  {formatTaskDaysSummary(task)}
+                                <td className="py-2.5 px-3 font-mono-tabular whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => setDaysTask(task)}
+                                    title={`${formatTaskDaysVerbose(getTaskScheduledDates(task))} · Click to edit days`}
+                                    className="btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer transition-colors"
+                                  >
+                                    {formatTaskDaysSummary(task)}
+                                  </button>
                                 </td>
                               )}
 
                               {visibleCols.has('status') && (
                                 <td className="py-2.5 px-3 whitespace-nowrap font-mono-tabular">
-                                  <span
-                                    className={`font-semibold ${
+                                  <button
+                                    type="button"
+                                    onClick={() => setStatusTask(task)}
+                                    title="Click to edit status"
+                                    className={`btn-alive px-2 py-1 -mx-2 -my-1 rounded-lg hover:bg-[var(--bg-elevated)] font-semibold transition-colors cursor-pointer ${
                                       task.status === 'done'
                                         ? 'text-emerald-500'
                                         : task.status === 'in_progress'
@@ -541,7 +1016,7 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                       : task.status === 'in_progress'
                                       ? `In Progress (${task.progress_percent}%)`
                                       : 'Not Started'}
-                                  </span>
+                                  </button>
                                 </td>
                               )}
 
@@ -563,6 +1038,15 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                   </button>
                                   <button
                                     type="button"
+                                    onClick={() => handleDuplicateTask(task)}
+                                    disabled={duplicatingTaskId === task.id}
+                                    className="btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                                    title="Duplicate Task"
+                                  >
+                                    <Copy className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={() => setNotesTask(task)}
                                     className={`btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] ${
                                       task.notes ? 'text-amber-500' : 'text-[var(--text-muted)]'
@@ -571,27 +1055,6 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
                                   >
                                     <StickyNote className="w-3.5 h-3.5" />
                                   </button>
-                                  {(() => {
-                                    const chatCount = chatCountByTaskId?.get(task.id) || 0;
-                                    return (
-                                      <button
-                                        type="button"
-                                        onClick={() => setChatTask(task)}
-                                        className={`btn-alive p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] ${
-                                          chatCount > 0
-                                            ? 'text-red-500'
-                                            : 'text-[var(--text-muted)] hover:text-red-500'
-                                        }`}
-                                        title={
-                                          chatCount > 0
-                                            ? `Task Chat (${chatCount} ${chatCount === 1 ? 'message' : 'messages'})`
-                                            : 'Task Chat'
-                                        }
-                                      >
-                                        <MessageSquare className="w-3.5 h-3.5" />
-                                      </button>
-                                    );
-                                  })()}
                                   <button
                                     type="button"
                                     onClick={() => setActivityTask(task)}
@@ -736,6 +1199,40 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
       )}
 
       {/* Task Popups */}
+      {nameTask && (
+        <TaskNamePopup
+          task={nameTask}
+          onSaveName={handleSaveName}
+          onClose={() => setNameTask(null)}
+        />
+      )}
+      {managersTask && (
+        <TaskManagersPopup
+          task={managersTask}
+          currentUser={currentUser}
+          profiles={profiles}
+          onSaveManagers={handleSaveManagers}
+          onClose={() => setManagersTask(null)}
+        />
+      )}
+      {assigneesTask && (
+        <TaskAssigneesPopup
+          task={assigneesTask}
+          subteamOptions={subteamOptions}
+          currentUser={currentUser}
+          profiles={profiles}
+          onSaveAssignees={handleSaveAssignees}
+          onClose={() => setAssigneesTask(null)}
+        />
+      )}
+      {daysTask && (
+        <TaskDaysPopup
+          task={daysTask}
+          weeks={weeks}
+          onSaveDays={handleSaveDays}
+          onClose={() => setDaysTask(null)}
+        />
+      )}
       {notesTask && (
         <TaskNotesPopup
           task={notesTask}
@@ -743,17 +1240,11 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
           onClose={() => setNotesTask(null)}
         />
       )}
-      {chatTask && (
-        <TaskChatPopup
-          task={chatTask}
-          currentUser={currentUser}
-          profiles={profiles}
-          allSeasonTasks={allComputedTasks}
-          onSelectParticipant={setSelectedParticipant}
-          onMessageSent={() => {
-            void onRefreshData();
-          }}
-          onClose={() => setChatTask(null)}
+      {statusTask && (
+        <TaskStatusPopup
+          task={statusTask}
+          onSaveStatus={handleSaveQuickStatus}
+          onClose={() => setStatusTask(null)}
         />
       )}
       {activityTask && (
@@ -761,14 +1252,6 @@ export const TaskChartTab: React.FC<TaskChartTabProps> = ({
           task={activityTask}
           logs={activityLogs}
           onClose={() => setActivityTask(null)}
-        />
-      )}
-      {selectedParticipant && (
-        <MemberProfilePopup
-          participant={selectedParticipant}
-          profileMap={profileMap}
-          seasonTasks={allComputedTasks}
-          onClose={() => setSelectedParticipant(null)}
         />
       )}
     </div>

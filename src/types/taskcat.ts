@@ -11,9 +11,6 @@ export type ColumnKey =
   | 'end_date'
   | 'status';
 
-export type OverviewPreset = 'executive' | 'progress-focus' | 'workload-risk' | 'custom';
-export type OverviewWidgetKey = 'progress' | 'status_pie' | 'group_bar' | 'workload_bar';
-
 export interface ParticipantRef {
   id: string; // user UUID, 'manual:<slug>', or 'subteam:<slug>'
   name: string;
@@ -40,8 +37,6 @@ export interface Season {
   name: string;
   description: string;
   visible_columns: ColumnKey[];
-  overview_preset: OverviewPreset;
-  overview_widgets: OverviewWidgetKey[];
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -80,17 +75,6 @@ export interface ComputedTask extends Task {
   computed_wbs: string;
   depth: number;
   has_children: boolean;
-}
-
-export interface TaskChatMessage {
-  id: string;
-  season_id: string;
-  task_id: string;
-  user_id: string | null;
-  sender_name: string;
-  sender_avatar: string | null;
-  message: string;
-  created_at: string;
 }
 
 export interface ActivityLog {

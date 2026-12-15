@@ -282,7 +282,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-[var(--text-muted)]">
-                Select the sub-teams you belong to so you receive their task updates in your Inbox.
+                Select the sub-teams you belong to on Team #451.
               </p>
               <div className="flex flex-wrap gap-1.5 pt-0.5">
                 {subteamOptions.map((st) => {
