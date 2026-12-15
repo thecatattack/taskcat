@@ -983,18 +983,22 @@ export const MemberProfilePopup: React.FC<{
                     return (
                       <div
                         key={t.id}
-                        className="px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex items-center justify-between gap-2 text-xs"
+                        className="px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-1 text-xs"
                       >
-                        <div className="min-w-0">
-                          <span className="font-mono-tabular text-[var(--text-muted)] mr-2">
-                            {t.computed_wbs}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-baseline gap-2 min-w-0">
+                            <span className="font-mono-tabular text-[var(--text-muted)] shrink-0">
+                              {t.computed_wbs}
+                            </span>
+                            <span className="font-medium break-words min-w-0">{t.name}</span>
+                          </div>
+                          <span className="text-[11px] font-semibold text-[var(--text-secondary)] shrink-0">
+                            {isMgr && isAss ? 'Mgr & Assignee' : isMgr ? 'Manager' : 'Assignee'}
                           </span>
-                          <span className="font-medium truncate">{t.name}</span>
                         </div>
-                        <span className="text-[11px] text-[var(--text-muted)] shrink-0 font-mono-tabular">
-                          {isMgr && isAss ? 'Mgr & Assignee' : isMgr ? 'Manager' : 'Assignee'} ·{' '}
+                        <div className="text-[11px] text-[var(--text-muted)] font-mono-tabular break-words">
                           {formatTaskDaysSummary(t)}
-                        </span>
+                        </div>
                       </div>
                     );
                   },
