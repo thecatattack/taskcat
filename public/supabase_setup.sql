@@ -16,14 +16,12 @@ CREATE TABLE IF NOT EXISTS public.internal_secrets (
 ALTER TABLE public.internal_secrets ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.internal_secrets FROM anon, authenticated;
 
--- Store hashed passkeys (safe to re-run)
+-- Store hashed passkeys (replace placeholders with your chosen passkeys before running)
 INSERT INTO public.internal_secrets (key, secret_hash)
 VALUES
-  ('team_passkey', crypt('FRC451', gen_salt('bf'))),
-  ('admin_passkey', crypt('TCA451ADMIN', gen_salt('bf')))
-ON CONFLICT (key) DO UPDATE
-SET secret_hash = EXCLUDED.secret_hash,
-    updated_at = NOW();
+  ('team_passkey', crypt('REPLACE_WITH_YOUR_TEAM_PASSKEY', gen_salt('bf'))),
+  ('admin_passkey', crypt('REPLACE_WITH_YOUR_ADMIN_PASSKEY', gen_salt('bf')))
+ON CONFLICT (key) DO NOTHING;
 
 -- 3. Core Application Tables
 CREATE TABLE IF NOT EXISTS public.profiles (
