@@ -348,7 +348,7 @@ export const HomeSeasons: React.FC<HomeSeasonsProps> = ({
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm font-mono-tabular focus:outline-none focus:border-red-500"
                 />
                 <p className="text-[11px] text-[var(--text-muted)] mt-1">
-                  Defaults to Kickoff Saturday and populates Build Weeks 1–7 and Comp Weeks 0–7 (any start day allowed, editable anytime).
+                  Defaults to Kickoff Saturday. Weeks stay in calendar order (U–S), and a Saturday start combines into Build Week 1 (S, U–S). Editable anytime.
                 </p>
               </div>
 

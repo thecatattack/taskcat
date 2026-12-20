@@ -82,6 +82,14 @@ export function createDefaultGanttWeeks(seasonId: string, kickoffStartDate?: str
     ? parseISODate(kickoffStartDate)
     : getDefaultKickoffSaturday();
 
+  // Align weeks cleanly to calendar Sunday–Saturday (U, M, T, W, R, F, S).
+  // If starting on Saturday (e.g. Kickoff), combine that Saturday with the full following
+  // Sun–Sat week (S, U, M, T, W, R, F, S). Otherwise end Build Week 1 on its upcoming Saturday.
+  const startDayOfWeek = baseDate.getDay();
+  const daysUntilWeek1End = startDayOfWeek === 6 ? 7 : 6 - startDayOfWeek;
+  const week1End = addDays(baseDate, daysUntilWeek1End);
+  const week2Start = addDays(week1End, 1); // Always a Sunday (getDay() === 0)
+
   const labels = [
     'Build Week 1',
     'Build Week 2',
@@ -101,8 +109,8 @@ export function createDefaultGanttWeeks(seasonId: string, kickoffStartDate?: str
   ];
 
   return labels.map((label, index) => {
-    const start = addDays(baseDate, index * 7);
-    const end = addDays(start, 6);
+    const start = index === 0 ? baseDate : addDays(week2Start, (index - 1) * 7);
+    const end = index === 0 ? week1End : addDays(start, 6);
     return {
       season_id: seasonId,
       label,
