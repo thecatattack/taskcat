@@ -31,6 +31,7 @@ interface SeasonPermissionsEditorProps {
   season: Season;
   accounts: Profile[];
   allowOwnerTransfer?: boolean;
+  adminPasskey?: string;
   onSaved: (updated: Season, nextPerms: SeasonPermissions) => void | Promise<void>;
   onCancel?: () => void;
   saveLabel?: string;
@@ -40,6 +41,7 @@ export const SeasonPermissionsEditor: React.FC<SeasonPermissionsEditorProps> = (
   season,
   accounts,
   allowOwnerTransfer = false,
+  adminPasskey,
   onSaved,
   onCancel,
   saveLabel = 'Save Permissions',
@@ -147,6 +149,25 @@ export const SeasonPermissionsEditor: React.FC<SeasonPermissionsEditorProps> = (
         general_access: generalAccess,
       };
       const encoded = encodeSeasonMetadata(roster, groupManagers, nextPerms);
+
+      if (adminPasskey) {
+        const { data, error: rpcErr } = await supabase.rpc(
+          'admin_update_season_permissions',
+          {
+            admin_passkey: adminPasskey,
+            target_season_id: season.id,
+            next_visible_columns: encoded,
+          },
+        );
+        if (rpcErr) {
+          setError(rpcErr.message || 'Could not update season permissions.');
+          return;
+        }
+        if (data) {
+          await onSaved(data as Season, nextPerms);
+        }
+        return;
+      }
 
       const { data, error: updateErr } = await supabase
         .from('seasons')

@@ -22,6 +22,7 @@ import {
   Users,
 } from 'lucide-react';
 import { parseSeasonPermissions } from '../lib/roster';
+import { SECURITY_RLS_MIGRATION_SQL } from '../lib/securitySql';
 import {
   DEFAULT_SUBTEAMS,
   SUBTEAM_MIGRATION_SQL,
@@ -30,7 +31,7 @@ import {
 } from '../lib/subteams';
 import { getSupabaseClient } from '../lib/supabase';
 import { formatTimestamp } from '../lib/wbs';
-import type { ActivityLog, Profile, Season, SeasonPermissions } from '../types/taskcat';
+import type { ActivityLog, Profile, Season } from '../types/taskcat';
 import { AvatarCircle } from './AvatarChip';
 import { SeasonPermissionsEditor } from './SeasonPermissionsModal';
 
@@ -69,6 +70,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [subteamStatusMsg, setSubteamStatusMsg] = useState('');
   const [needsSubteamMigration, setNeedsSubteamMigration] = useState(false);
   const [copiedMigrationSql, setCopiedMigrationSql] = useState(false);
+  const [needsSecurityMigration, setNeedsSecurityMigration] = useState(false);
+  const [copiedSecuritySql, setCopiedSecuritySql] = useState(false);
 
   useEffect(() => {
     setDraftSubteams(subteamOptions);
@@ -78,24 +81,42 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    const [accRes, logRes, seasonRes] = await Promise.all([
+    const [accRes, logRes, rpcSeasonRes] = await Promise.all([
       supabase.rpc('admin_list_accounts', { admin_passkey: key }),
       supabase.rpc('admin_get_all_activity_logs', { admin_passkey: key, limit_count: 250 }),
-      supabase.from('seasons').select('*').order('created_at', { ascending: false }),
+      supabase.rpc('admin_list_seasons', { admin_passkey: key }),
     ]);
 
     if (accRes.error) throw new Error(accRes.error.message);
     if (logRes.error) throw new Error(logRes.error.message);
 
+    let seasonRows: Season[] | null = (rpcSeasonRes.data as Season[] | null) || null;
+    if (rpcSeasonRes.error) {
+      const msg = (rpcSeasonRes.error.message || '').toLowerCase();
+      if (msg.includes('admin_list_seasons') || msg.includes('schema cache')) {
+        setNeedsSecurityMigration(true);
+        const fallbackRes = await supabase
+          .from('seasons')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (fallbackRes.data) {
+          seasonRows = fallbackRes.data as Season[];
+        }
+      } else {
+        throw new Error(rpcSeasonRes.error.message);
+      }
+    } else {
+      setNeedsSecurityMigration(false);
+    }
+
     setAccounts((accRes.data || []) as Profile[]);
     setLogs((logRes.data || []) as ActivityLog[]);
-    if (seasonRes.data) {
-      const loadedSeasons = seasonRes.data as Season[];
-      setAdminSeasons(loadedSeasons);
+    if (seasonRows) {
+      setAdminSeasons(seasonRows);
       setSelectedSeasonId((prev) =>
-        prev && loadedSeasons.some((s) => s.id === prev)
+        prev && seasonRows.some((s) => s.id === prev)
           ? prev
-          : loadedSeasons[0]?.id || '',
+          : seasonRows[0]?.id || '',
       );
     }
   };
@@ -156,35 +177,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     }
   };
 
-  const handleAdminSeasonPermissionsSaved = async (
-    updated: Season,
-    nextPerms: SeasonPermissions,
-  ) => {
-    const supabase = getSupabaseClient();
-    if (supabase) {
-      const accessLabel =
-        nextPerms.general_access === 'everyone_edit'
-          ? 'Team-wide edit'
-          : nextPerms.general_access === 'private'
-          ? `Restricted (${nextPerms.editor_ids.length} editors, ${nextPerms.viewer_ids.length} viewers)`
-          : `${nextPerms.editor_ids.length} ${
-              nextPerms.editor_ids.length === 1 ? 'editor' : 'editors'
-            }, everyone else view-only`;
-      await supabase.from('activity_logs').insert({
-        season_id: updated.id,
-        user_id: currentUser.id,
-        actor_name: currentUser.display_name,
-        action_type: 'admin_season_permissions_updated',
-        summary: `Admin updated sharing permissions for "${updated.name}" (${accessLabel})`,
-        details: {
-          owner_id: nextPerms.owner_id,
-          general_access: nextPerms.general_access,
-          editor_count: nextPerms.editor_ids.length,
-          viewer_count: nextPerms.viewer_ids.length,
-        },
-      });
-    }
-
+  const handleAdminSeasonPermissionsSaved = async (updated: Season) => {
     setAdminSeasons((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
     setPermStatusMsg(`Updated edit permissions for "${updated.name}".`);
     if (unlockedKey) {
@@ -277,6 +270,16 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       await navigator.clipboard.writeText(SUBTEAM_MIGRATION_SQL);
       setCopiedMigrationSql(true);
       setTimeout(() => setCopiedMigrationSql(false), 2500);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleCopySecuritySql = async () => {
+    try {
+      await navigator.clipboard.writeText(SECURITY_RLS_MIGRATION_SQL);
+      setCopiedSecuritySql(true);
+      setTimeout(() => setCopiedSecuritySql(false), 2500);
     } catch {
       // Ignore clipboard failure
     }
@@ -400,6 +403,38 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       {error && (
         <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/25 rounded-xl px-4 py-2.5">
           {error}
+        </div>
+      )}
+
+      {needsSecurityMigration && (
+        <div className="surface-card rounded-2xl p-5 border border-amber-500/35 bg-amber-500/5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-amber-500">
+                Database Security Update Needed (Strict RLS)
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                Run this one-time SQL script in your Supabase SQL Editor to activate strict per-season Row-Level Security and Admin Console permission controls.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopySecuritySql}
+              className="btn-alive px-3 py-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-amber-500 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              {copiedSecuritySql ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  Copied Security SQL
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy Security SQL
+                </>
+              )}
+            </button>
+          </div>
         </div>
       )}
 
@@ -606,6 +641,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                       season={selectedSeason}
                       accounts={accounts}
                       allowOwnerTransfer={true}
+                      adminPasskey={needsSecurityMigration ? undefined : unlockedKey}
                       onSaved={handleAdminSeasonPermissionsSaved}
                       saveLabel="Save Season Permissions"
                     />

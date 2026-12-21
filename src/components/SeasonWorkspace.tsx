@@ -139,7 +139,11 @@ export const SeasonWorkspace: React.FC<SeasonWorkspaceProps> = ({
         .limit(200),
     ]);
 
-    if (sRes.data) setSeason(sRes.data as Season);
+    if (sRes.error) {
+      setSeason(null);
+    } else if (sRes.data) {
+      setSeason(sRes.data as Season);
+    }
     if (gRes.data) setGroups(gRes.data as TaskGroup[]);
     if (tRes.data) setTasks(tRes.data as Task[]);
     if (wRes.data) setWeeks(wRes.data as GanttWeek[]);

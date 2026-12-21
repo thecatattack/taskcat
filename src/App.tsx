@@ -143,13 +143,45 @@ export default function App() {
     setLoadingSeasons(true);
     try {
       const [meRes, profRes, seasRes] = await Promise.all([
-        supabase.from('profiles').select('*').eq('id', userId).single(),
+        supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
         supabase.from('profiles').select('*').order('display_name'),
         supabase.from('seasons').select('*').order('created_at', { ascending: false }),
       ]);
 
-      if (meRes.data) {
-        const me = meRes.data as Profile;
+      let me = (meRes.data as Profile | null) || null;
+      if (!me) {
+        const { data: userData } = await supabase.auth.getUser();
+        const authUser = userData.user;
+        if (authUser && authUser.id === userId) {
+          const meta = (authUser.user_metadata || {}) as Record<string, unknown>;
+          const candidateName =
+            (typeof meta.display_name === 'string' && meta.display_name.trim()) ||
+            (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+            (typeof meta.name === 'string' && meta.name.trim()) ||
+            (typeof meta.user_name === 'string' && meta.user_name.trim()) ||
+            (typeof meta.preferred_username === 'string' && meta.preferred_username.trim()) ||
+            (authUser.email ? authUser.email.split('@')[0] : 'Cat Attack Member');
+          const avatar =
+            (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
+            (typeof meta.picture === 'string' && meta.picture.trim()) ||
+            null;
+          const { data: insertedProfile } = await supabase
+            .from('profiles')
+            .insert({
+              id: authUser.id,
+              email: authUser.email || null,
+              display_name: candidateName,
+              avatar_url: avatar,
+            })
+            .select('*')
+            .maybeSingle();
+          if (insertedProfile) {
+            me = insertedProfile as Profile;
+          }
+        }
+      }
+
+      if (me) {
         setCurrentUser(me);
         if (me.theme_preset) setThemePreset(me.theme_preset);
         if (me.color_mode) setColorMode(me.color_mode);
